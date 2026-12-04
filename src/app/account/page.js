@@ -4,8 +4,13 @@ import { CheckoutButton } from "@/components/cliponaut/CheckoutButton";
 import { MarketingLayout } from "@/components/cliponaut/MarketingLayout";
 import { accountState, billingPeriodState, cancellationManagementState, cancellationUiState, createCancellationRequestGuard, editingReadiness, performLogout } from "@/lib/account-presentation";
 import { createGoogleSignInCoordinator, loadGoogleIdentityScript } from "@/lib/google-sign-in-client";
+import { safeLocalReturnPath } from "@/lib/local-return-path";
 
 const clientId = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID;
+function safeReturnTo() {
+  const candidate = new URLSearchParams(window.location.search).get("returnTo");
+  return safeLocalReturnPath(candidate, window.location.origin);
+}
 function dateRange(period) { return `${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(period.start))} – ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(period.end))}`; }
 function dateTime(iso) { return iso ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(iso)) : null; }
 
@@ -41,7 +46,7 @@ export default function AccountPage() {
     if (!clientId || account === null || account?.signedIn || started.current) return;
     started.current = true;
     const current = createGoogleSignInCoordinator({ fetchImpl: fetch, loadScript: () => loadGoogleIdentityScript(), render: (google) => { if (!button.current) return; button.current.replaceChildren(); google.accounts.id.renderButton(button.current, { theme: "outline", size: "large", width: 280, text: "continue_with" }); }, onState: setSignIn,
-      onCredential: async ({ credential, nonce }) => { const response = await fetch("/api/auth/google", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential, nonce }) }); if (!response.ok) throw new Error("Google sign-in failed"); await load(); }
+      onCredential: async ({ credential, nonce }) => { const response = await fetch("/api/auth/google", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential, nonce }) }); if (!response.ok) throw new Error("Google sign-in failed"); const destination = safeReturnTo(); if (destination) { window.location.assign(destination); return; } await load(); }
     }); coordinator.current = current; current.start();
   }, [account, load]);
   async function logoutCustomer() { if (logout.phase === "loading") return; setLogout({ phase: "loading", error: "" }); try { await performLogout(); started.current = false; setAccount({ signedIn: false }); setUsage(null); setLogout({ phase: "idle", error: "" }); } catch (logoutError) { setLogout({ phase: "error", error: logoutError.message || "We could not sign you out. Please try again." }); } }

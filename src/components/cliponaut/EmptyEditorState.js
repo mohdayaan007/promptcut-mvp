@@ -1,6 +1,7 @@
 import { AttachmentControls } from "@/components/cliponaut/AttachmentControls";
 import { PromptComposer } from "@/components/cliponaut/PromptComposer";
 import { PromptSuggestions } from "@/components/cliponaut/PromptSuggestions";
+import Link from "next/link";
 
 export function EmptyEditorState({
   prompt,
@@ -23,6 +24,7 @@ export function EmptyEditorState({
       </div>
 
       <div className="cliponaut-composer-area">
+        <Link className="cliponaut-primary-button" href="/editor">Start editing in Cliponaut</Link>
         <AttachmentControls
           onSelectVideo={onSelectVideo}
           onSelectImages={onSelectImages}

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "@/components/cliponaut/AppHeader";
+import { createGoogleSignInCoordinator, loadGoogleIdentityScript } from "@/lib/google-sign-in-client";
 import { validateEditPlan } from "@/lib/editor-core/plan-validator";
 import { browserVideoPreflightError } from "@/lib/client/media-preflight";
 import { clearConversationalProjects, loadConversationalProject, removeConversationalProjectSources, saveConversationalProject, saveConversationalProjectWithMedia, saveNewConversationalProject } from "@/lib/client/conversational-project-store";
@@ -11,6 +12,7 @@ import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
 import { bundledFontFaceCss, CURATED_EDITOR_FONT_IDS, injectBundledFontFaces } from "@/lib/typography/font-preview";
 
 const MAX_SOURCES = 5;
+const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID;
 
 function inspectVideo(file) {
   return new Promise((resolve, reject) => {
@@ -72,7 +74,11 @@ async function requestServerProjectIdentity() {
     headers: { "Content-Type": "application/json" }
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "Sign in with Google to edit this project.");
+  if (!response.ok) {
+    const error = new Error(result.error || "Sign in with Google to edit this project.");
+    error.status = response.status;
+    throw error;
+  }
   if (!result.identity?.projectId || !result.identity?.token) throw new Error("Cliponaut could not verify this project identity.");
   return result.identity;
 }
@@ -136,6 +142,8 @@ export function ConversationalEditor() {
   const [previewPaused, setPreviewPaused] = useState(true);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [signInRequired, setSignInRequired] = useState(false);
+  const [signInState, setSignInState] = useState({ phase: "idle", error: "" });
   const [instruction, setInstruction] = useState("");
   const [selectedTitleLayerId, setSelectedTitleLayerId] = useState(null);
   const playerRef = useRef(null);
@@ -145,6 +153,9 @@ export function ConversationalEditor() {
   const seekWasPlayingRef = useRef(null);
   const currentProjectRef = useRef(project);
   const moveTimelineClipRef = useRef(null);
+  const signInButtonRef = useRef(null);
+  const signInCoordinatorRef = useRef(null);
+  const startEditingRef = useRef(null);
   currentProjectRef.current = project;
   const files = useMemo(() => selectedVideos.map(({ file }) => file), [selectedVideos]);
   const urls = useMemo(() => files.map((file) => URL.createObjectURL(file)), [files]);
@@ -494,7 +505,7 @@ export function ConversationalEditor() {
     finally { setBusy(false); }
   };
 
-  const startEditing = async () => {
+  const startEditing = async (knownIdentity = null) => {
     if (!selectedVideos.length || busy || selectedVideos.some(({ metadata }) => !metadata)) return;
     setBusy(true);
     setError("");
@@ -506,7 +517,7 @@ export function ConversationalEditor() {
       if (estimate?.quota && estimate.quota - estimate.usage < totalBytes) {
         throw new Error("This browser does not have enough local storage for the selected source videos.");
       }
-      const serverIdentity = await requestServerProjectIdentity();
+      const serverIdentity = knownIdentity || await requestServerProjectIdentity();
       const nextProject = createInitialProject(selectedVideos, serverIdentity);
       const mediaRecords = selectedVideos.map(({ file }, index) => ({
         key: nextProject.sources[index].mediaKey,
@@ -522,9 +533,43 @@ export function ConversationalEditor() {
     } catch (startError) {
       setStatus("");
       setError(startError.message || "Could not save the selected videos.");
+      if (startError.status === 401) setSignInRequired(true);
     } finally {
       setBusy(false);
     }
+  };
+  startEditingRef.current = startEditing;
+
+  useEffect(() => {
+    if (!signInRequired || !googleClientId) return undefined;
+    let cancelled = false;
+    const coordinator = createGoogleSignInCoordinator({
+      fetchImpl: fetch,
+      loadScript: () => loadGoogleIdentityScript(),
+      render: (google) => {
+        if (!signInButtonRef.current || cancelled) return;
+        signInButtonRef.current.replaceChildren();
+        google.accounts.id.renderButton(signInButtonRef.current, { theme: "outline", size: "large", width: 280, text: "continue_with" });
+      },
+      onState: (next) => { if (!cancelled) setSignInState(next); },
+      onCredential: async ({ credential, nonce }) => {
+        const response = await fetch("/api/auth/google", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential, nonce }) });
+        if (!response.ok) throw new Error("Google sign-in failed");
+        const identity = await requestServerProjectIdentity();
+        setSignInRequired(false);
+        setSignInState({ phase: "idle", error: "" });
+        await startEditingRef.current?.(identity);
+      }
+    });
+    signInCoordinatorRef.current = coordinator;
+    coordinator.start();
+    return () => { cancelled = true; };
+  }, [signInRequired]);
+
+  const retryEditorSignIn = () => {
+    setSignInState({ phase: "idle", error: "" });
+    signInButtonRef.current?.replaceChildren();
+    signInCoordinatorRef.current?.retry();
   };
 
   const submitInstruction = async (event) => {
@@ -613,6 +658,15 @@ export function ConversationalEditor() {
             <p className="conversational-muted">{selectedVideos.length} of {MAX_SOURCES} videos selected</p>
           </> : null}
           <button type="button" className="conversational-primary-button" onClick={startEditing} disabled={busy || !selectedVideos.length || selectedVideos.some(({ metadata }) => !metadata)}>Start editing</button>
+          {signInRequired ? <section className="conversational-sign-in" aria-label="Sign in to Cliponaut">
+            <h2>Sign in to save your project</h2>
+            <p>Your selected videos are still held in this page. Sign in here and Cliponaut will continue without asking you to choose them again.</p>
+            {googleClientId ? <>
+              {signInState.phase === "loading" ? <p role="status">Preparing secure sign-in…</p> : null}
+              <div ref={signInButtonRef} />
+              {signInState.error ? <p role="alert">{signInState.error} <button type="button" onClick={retryEditorSignIn}>Retry</button></p> : null}
+            </> : <><p role="alert">Google sign-in is not configured in this environment. Your footage is still selected; after signing in, return to /editor and reselect it.</p><a className="conversational-primary-button" href="/account?returnTo=%2Feditor">Open account</a></>}
+          </section> : null}
           {status ? <p role="status" className="conversational-status">{status}</p> : null}
         </section> : null}
 

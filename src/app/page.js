@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { flushSync } from "react-dom";
 import { AppHeader } from "@/components/cliponaut/AppHeader";
 import { EmptyEditorState } from "@/components/cliponaut/EmptyEditorState";
@@ -82,6 +83,7 @@ function is4kCapable(metadata) {
 }
 
 export default function HomePage() {
+  const router = useRouter();
   const [videos, setVideos] = useState([]);
   const [videoMetadata, setVideoMetadata] = useState([]);
   const [exportQuality, setExportQuality] = useState("standard");
@@ -841,7 +843,7 @@ export default function HomePage() {
         <EmptyEditorState
           prompt={prompt}
           onPromptChange={setPrompt}
-          onSelectVideo={() => videoInputRef.current?.click()}
+          onSelectVideo={() => router.push("/editor")}
           onSelectImages={() => imageInputRef.current?.click()}
           onSelectSuggestion={setPrompt}
           imageCount={referenceImage ? 1 : 0}
