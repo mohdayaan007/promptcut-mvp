@@ -10,6 +10,7 @@ import { selectAdditionalVideoFiles, validateLocalVideoProject, videoFileIdentit
 import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions } from "@/lib/hyperframes/player-layout";
 import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
 import { bundledFontFaceCss, CURATED_EDITOR_FONT_IDS, injectBundledFontFaces } from "@/lib/typography/font-preview";
+import { normalizeConversationalProjectIdentity } from "@/lib/client/conversational-project-identity";
 
 const MAX_SOURCES = 5;
 const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID;
@@ -517,7 +518,9 @@ export function ConversationalEditor() {
       if (estimate?.quota && estimate.quota - estimate.usage < totalBytes) {
         throw new Error("This browser does not have enough local storage for the selected source videos.");
       }
-      const serverIdentity = knownIdentity || await requestServerProjectIdentity();
+      const serverIdentity = normalizeConversationalProjectIdentity(
+        knownIdentity === null ? await requestServerProjectIdentity() : knownIdentity
+      );
       const nextProject = createInitialProject(selectedVideos, serverIdentity);
       const mediaRecords = selectedVideos.map(({ file }, index) => ({
         key: nextProject.sources[index].mediaKey,
@@ -657,7 +660,7 @@ export function ConversationalEditor() {
             </ol>
             <p className="conversational-muted">{selectedVideos.length} of {MAX_SOURCES} videos selected</p>
           </> : null}
-          <button type="button" className="conversational-primary-button" onClick={startEditing} disabled={busy || !selectedVideos.length || selectedVideos.some(({ metadata }) => !metadata)}>Start editing</button>
+          <button type="button" className="conversational-primary-button" onClick={() => startEditing()} disabled={busy || !selectedVideos.length || selectedVideos.some(({ metadata }) => !metadata)}>Start editing</button>
           {signInRequired ? <section className="conversational-sign-in" aria-label="Sign in to Cliponaut">
             <h2>Sign in to save your project</h2>
             <p>Your selected videos are still held in this page. Sign in here and Cliponaut will continue without asking you to choose them again.</p>

@@ -9,7 +9,7 @@ test("editor sign-in resumes project creation with the selected files still in e
   assert.match(source, /Your selected videos are still held in this page/);
   assert.match(source, /onCredential: async \(\{ credential, nonce \}\)/);
   assert.match(source, /await startEditingRef\.current\?\.\(identity\)/);
-  assert.match(source, /knownIdentity \|\| await requestServerProjectIdentity\(\)/);
+  assert.match(source, /knownIdentity === null[\s\S]*?await requestServerProjectIdentity\(\)/);
 });
 
 test("empty homepage upload and primary start editing CTA route into the new editor", async () => {
