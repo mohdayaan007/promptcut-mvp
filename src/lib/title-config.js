@@ -17,6 +17,11 @@ export const FONT_CATALOG = {
     files: { regular: `${FONT_DIRECTORY}/InstrumentSerif-Regular.ttf`, bold: `${FONT_DIRECTORY}/InstrumentSerif-Regular.ttf` },
     tags: ["serif", "editorial", "elegant", "classy", "luxury", "cinematic", "display", "retro", "vintage"]
   },
+  bodoniModa: {
+    id: "bodoniModa", family: "Bodoni Moda", aliases: ["bodoni moda", "bodonimoda"], weights: ["regular", "bold"], variable: true,
+    files: { regular: `${FONT_DIRECTORY}/BodoniModa-Variable.ttf`, bold: `${FONT_DIRECTORY}/BodoniModa-Variable.ttf` },
+    tags: ["serif", "editorial", "elegant", "luxury", "fashion", "display"]
+  },
   jetbrainsMono: {
     id: "jetbrainsMono",
     family: "JetBrains Mono",
@@ -39,6 +44,105 @@ export const FONT_CATALOG = {
     weights: ["regular", "bold"],
     files: { regular: `${FONT_DIRECTORY}/BarlowCondensed-Regular.ttf`, bold: `${FONT_DIRECTORY}/BarlowCondensed-ExtraBold.ttf` },
     tags: ["sans-serif", "condensed", "display", "bold", "headline", "title"]
+  },
+  dmSans: {
+    id: "dmSans",
+    family: "DM Sans",
+    aliases: ["dm sans", "dmsans"],
+    // Variable font from the official google/fonts OFL source. Both supported
+    // weights resolve from this one bundled, server-owned file.
+    weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/DMSans-Variable.ttf`, bold: `${FONT_DIRECTORY}/DMSans-Variable.ttf` },
+    tags: ["sans-serif", "modern", "friendly", "product", "social"]
+  },
+  playfairDisplay: {
+    id: "playfairDisplay",
+    family: "Playfair Display",
+    aliases: ["playfair display", "playfairdisplay"],
+    weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/PlayfairDisplay-Variable.ttf`, bold: `${FONT_DIRECTORY}/PlayfairDisplay-Variable.ttf` },
+    tags: ["serif", "display", "fashion", "high-fashion", "editorial"]
+  },
+  manrope: {
+    id: "manrope",
+    family: "Manrope",
+    aliases: ["manrope"],
+    weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Manrope-Variable.ttf`, bold: `${FONT_DIRECTORY}/Manrope-Variable.ttf` },
+    tags: ["sans-serif", "modern", "geometric", "product", "minimal"]
+  },
+  spaceGrotesk: {
+    id: "spaceGrotesk",
+    family: "Space Grotesk",
+    aliases: ["space grotesk", "spacegrotesk"],
+    weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/SpaceGrotesk-Variable.ttf`, bold: `${FONT_DIRECTORY}/SpaceGrotesk-Variable.ttf` },
+    tags: ["sans-serif", "geometric", "technical", "modern", "bold"]
+  },
+  archivo: {
+    id: "archivo", family: "Archivo", aliases: ["archivo"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Archivo-Variable.ttf`, bold: `${FONT_DIRECTORY}/Archivo-Variable.ttf` },
+    tags: ["sans-serif", "modern", "editorial", "clean", "product"]
+  },
+  bebasNeue: {
+    id: "bebasNeue", family: "Bebas Neue", aliases: ["bebas neue", "bebasneue"], weights: ["regular"],
+    files: { regular: `${FONT_DIRECTORY}/BebasNeue-Regular.ttf` },
+    tags: ["display", "condensed", "headline", "energetic", "social"]
+  },
+  cormorantGaramond: {
+    id: "cormorantGaramond", family: "Cormorant Garamond", aliases: ["cormorant garamond", "cormorantgaramond"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/CormorantGaramond-Variable.ttf`, bold: `${FONT_DIRECTORY}/CormorantGaramond-Variable.ttf` },
+    tags: ["serif", "luxury", "editorial", "elegant", "fashion"]
+  },
+  libreBaskerville: {
+    id: "libreBaskerville", family: "Libre Baskerville", aliases: ["libre baskerville", "librebaskerville"], weights: ["regular", "bold"], variable: true,
+    files: { regular: `${FONT_DIRECTORY}/LibreBaskerville-Variable.ttf`, bold: `${FONT_DIRECTORY}/LibreBaskerville-Variable.ttf` },
+    tags: ["serif", "editorial", "classic", "readable", "elegant"]
+  },
+  dmSerifDisplay: {
+    id: "dmSerifDisplay", family: "DM Serif Display", aliases: ["dm serif display", "dmserifdisplay"], weights: ["regular"],
+    files: { regular: `${FONT_DIRECTORY}/DMSerifDisplay-Regular.ttf` },
+    tags: ["serif", "display", "editorial", "elegant", "premium"]
+  },
+  outfit: {
+    id: "outfit", family: "Outfit", aliases: ["outfit"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Outfit-Variable.ttf`, bold: `${FONT_DIRECTORY}/Outfit-Variable.ttf` },
+    tags: ["sans-serif", "modern", "geometric", "social", "minimal"]
+  },
+  sora: {
+    id: "sora", family: "Sora", aliases: ["sora"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Sora-Variable.ttf`, bold: `${FONT_DIRECTORY}/Sora-Variable.ttf` },
+    tags: ["sans-serif", "geometric", "technical", "premium", "modern"]
+  },
+  plusJakartaSans: {
+    id: "plusJakartaSans", family: "Plus Jakarta Sans", aliases: ["plus jakarta sans", "plusjakartasans"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/PlusJakartaSans-Variable.ttf`, bold: `${FONT_DIRECTORY}/PlusJakartaSans-Variable.ttf` },
+    tags: ["sans-serif", "modern", "clean", "premium", "product"]
+  },
+  poppins: {
+    id: "poppins", family: "Poppins", aliases: ["poppins"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Poppins-Regular.ttf`, bold: `${FONT_DIRECTORY}/Poppins-Bold.ttf` },
+    tags: ["sans-serif", "geometric", "social", "playful", "bold"]
+  },
+  caveat: {
+    id: "caveat", family: "Caveat", aliases: ["caveat"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Caveat-Variable.ttf`, bold: `${FONT_DIRECTORY}/Caveat-Variable.ttf` },
+    tags: ["handwritten", "expressive", "playful", "casual", "social"]
+  },
+  dancingScript: {
+    id: "dancingScript", family: "Dancing Script", aliases: ["dancing script", "dancingscript"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/DancingScript-Variable.ttf`, bold: `${FONT_DIRECTORY}/DancingScript-Variable.ttf` },
+    tags: ["script", "handwritten", "expressive", "elegant", "lifestyle"]
+  },
+  anton: {
+    id: "anton", family: "Anton", aliases: ["anton"], weights: ["regular"],
+    files: { regular: `${FONT_DIRECTORY}/Anton-Regular.ttf` },
+    tags: ["display", "bold", "headline", "energetic", "social"]
+  },
+  oswald: {
+    id: "oswald", family: "Oswald", aliases: ["oswald"], weights: ["regular", "bold"],
+    files: { regular: `${FONT_DIRECTORY}/Oswald-Variable.ttf`, bold: `${FONT_DIRECTORY}/Oswald-Variable.ttf` },
+    tags: ["sans-serif", "condensed", "headline", "modern", "social"]
   }
 };
 
@@ -85,10 +189,14 @@ export function resolveFontId(value) {
 export function resolveSemanticFontIntent(intent) {
   const words = normalizedFontName(intent).split(" ").filter(Boolean);
   if (!words.length) return null;
-  const ranked = Object.values(FONT_CATALOG).map((font) => ({
+  // Preserve the reviewed catalog order on semantic ties. Adding a new face
+  // must not silently replace an established recommendation just because its
+  // identifier sorts earlier alphabetically.
+  const ranked = Object.values(FONT_CATALOG).map((font, priority) => ({
     id: font.id,
+    priority,
     score: words.reduce((score, word) => score + (font.tags.includes(word) ? 1 : 0), 0)
-  })).filter((candidate) => candidate.score > 0).sort((left, right) => right.score - left.score || left.id.localeCompare(right.id));
+  })).filter((candidate) => candidate.score > 0).sort((left, right) => right.score - left.score || left.priority - right.priority);
   return ranked[0]?.id || null;
 }
 

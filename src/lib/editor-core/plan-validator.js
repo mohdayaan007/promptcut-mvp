@@ -12,7 +12,7 @@ function isNonNegativeNumber(value) {
 }
 
 function validateTitle(operation) {
-  const allowedFields = new Set(["type", "text", "start", "end", "position", "size", "color", "weight", "font", "fontIntent", "runs", "readability", "renderCaseStyle", "presentation"]);
+  const allowedFields = new Set(["type", "layerId", "text", "start", "end", "position", "alignment", "offsetY", "letterSpacing", "size", "color", "weight", "font", "fontIntent", "runs", "readability", "renderCaseStyle", "presentation"]);
   for (const field of Object.keys(operation)) if (!allowedFields.has(field)) throw validationError(`title does not support ${field}`);
   if (typeof operation.text !== "string" || !operation.text.trim()) {
     throw validationError("title text must be non-empty");
@@ -31,6 +31,10 @@ function validateTitle(operation) {
   if (!operation.font || !operation.weight || !FONT_CATALOG[operation.font]?.weights.includes(operation.weight)) {
     throw validationError("title font or weight is unsupported");
   }
+  if (operation.layerId !== undefined && (typeof operation.layerId !== "string" || !/^title-[a-z0-9-]{8,80}$/i.test(operation.layerId))) throw validationError("title layerId is invalid");
+  if (operation.alignment !== undefined && !["left", "center", "right"].includes(operation.alignment)) throw validationError("title alignment is unsupported");
+  if (operation.offsetY !== undefined && (!Number.isFinite(operation.offsetY) || operation.offsetY < -0.2 || operation.offsetY > 0.2)) throw validationError("title vertical offset is outside safe bounds");
+  if (operation.letterSpacing !== undefined && (!Number.isFinite(operation.letterSpacing) || operation.letterSpacing < -2 || operation.letterSpacing > 12)) throw validationError("title letter spacing is outside supported bounds");
   const rawRuns = operation.runs === undefined ? [{ text: operation.text }] : operation.runs;
   if (!Array.isArray(rawRuns) || !rawRuns.length || rawRuns.length > 20) {
     throw validationError("title runs must be a non-empty bounded array");
@@ -44,7 +48,9 @@ function validateTitle(operation) {
     if (!font || !size || !color || !weight || !FONT_CATALOG[font]?.weights.includes(weight)) {
       throw validationError("title run font, size, color, or weight is unsupported");
     }
-    return { text: run.text, font, size, color, weight };
+    const letterSpacing = run.letterSpacing ?? 0;
+    if (!Number.isFinite(letterSpacing) || letterSpacing < -2 || letterSpacing > 12) throw validationError("title run letter spacing is outside supported bounds");
+    return { text: run.text, font, size, color, weight, ...(letterSpacing ? { letterSpacing } : {}) };
   });
   if (operation.runs.map((run) => run.text).join("") !== operation.text) {
     throw validationError("title runs must reproduce title text exactly");
@@ -58,7 +64,7 @@ function validateTitle(operation) {
   if (operation.renderCaseStyle !== undefined && !["as_supplied", "uppercase", "lowercase", "title_case"].includes(operation.renderCaseStyle)) {
     throw validationError("title render case style is unsupported");
   }
-  if (operation.presentation !== undefined && operation.presentation !== "hero_display") throw validationError("title presentation is unsupported");
+  if (operation.presentation !== undefined && !["hero_display", "luxury_editorial", "vibrant_social", "clean_skincare"].includes(operation.presentation)) throw validationError("title presentation is unsupported");
 }
 
 function validateCaptions(operation) {

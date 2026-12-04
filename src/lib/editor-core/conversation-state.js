@@ -36,6 +36,160 @@ function removeOutputRange(clips, start, end) {
   });
 }
 
+function outputDuration(clips) {
+  return clips.reduce((total, clip) => total + clip.end - clip.start, 0);
+}
+
+function outputPieces(clips) {
+  let outputStart = 0;
+  return clips.map((clip) => {
+    const outputEnd = outputStart + clip.end - clip.start;
+    const piece = { ...clip, outputStart, outputEnd };
+    outputStart = outputEnd;
+    return piece;
+  });
+}
+
+function splitOutputRange(clips, start, end) {
+  return sliceSequence(clips, start, end).filter((clip) => clip.end > clip.start);
+}
+
+function remapOutputTime(segments, start, end, label) {
+  const segment = segments.find((candidate) => start >= candidate.oldStart - 0.001 && end <= candidate.oldEnd + 0.001);
+  if (!segment) throw new Error(`That reorder would split ${label}. Make the move boundaries align with the existing ${label}.`);
+  // The validator correctly rejects real narration overlap. Normalize only
+  // sub-microsecond binary-float residue at a moved boundary so adjacent
+  // segments do not become a fake overlap after addition.
+  return Math.round((segment.newStart + Math.max(0, start - segment.oldStart)) * 1_000_000) / 1_000_000;
+}
+
+function remapNarrationForReorder(plan, segments) {
+  return plan.operations.map((operation) => {
+    if (operation?.type !== "narration") return operation;
+    const clips = operation.clips.map((clip) => {
+      const duration = clip.end - clip.start;
+      return { ...clip, outputStart: remapOutputTime(segments, clip.outputStart, clip.outputStart + duration, "a narration segment") };
+    }).sort((left, right) => left.outputStart - right.outputStart || left.start - right.start);
+    for (let index = 1; index < clips.length; index += 1) {
+      const priorEnd = clips[index - 1].outputStart + clips[index - 1].end - clips[index - 1].start;
+      // Preserve a contiguous boundary exactly as the validator sees it. This
+      // changes neither selected audio nor perceptible timing; it only avoids
+      // a binary representation of 7.3 being microscopically less than a
+      // prior computed 7.3 end.
+      if (clips[index].outputStart < priorEnd && priorEnd - clips[index].outputStart < 0.000001) clips[index].outputStart = priorEnd;
+    }
+    return {
+      ...operation,
+      clips
+    };
+  });
+}
+
+function remapTransitionsForReorder(operations, oldPieces, newPieces) {
+  const oldBoundaries = oldPieces.slice(0, -1).map((piece) => piece.outputEnd);
+  const newBoundaries = newPieces.slice(0, -1).map((piece) => piece.outputEnd);
+  const next = [];
+  for (const operation of operations) {
+    if (operation?.type !== "hyperframes_transition") { next.push(operation); continue; }
+    const oldBoundary = oldBoundaries[operation.afterClip - 1];
+    if (!Number.isFinite(oldBoundary)) throw new Error("The current edit has an invalid transition");
+    // A transition belongs to a cut, not simply a timestamp. Retain it only
+    // when the same source-local pieces remain adjacent in the same order.
+    const candidate = newPieces.findIndex((piece, index) => index < newPieces.length - 1 &&
+      piece.sourceId === oldPieces[operation.afterClip - 1].sourceId &&
+      Math.abs(piece.start - oldPieces[operation.afterClip - 1].start) < 0.001 &&
+      Math.abs(piece.end - oldPieces[operation.afterClip - 1].end) < 0.001 &&
+      newPieces[index + 1].sourceId === oldPieces[operation.afterClip].sourceId &&
+      Math.abs(newPieces[index + 1].start - oldPieces[operation.afterClip].start) < 0.001 &&
+      Math.abs(newPieces[index + 1].end - oldPieces[operation.afterClip].end) < 0.001);
+    if (candidate >= 0) next.push({ ...operation, afterClip: candidate + 1 });
+  }
+  return { operations: next, removedCount: operations.filter((operation) => operation?.type === "hyperframes_transition").length - next.filter((operation) => operation?.type === "hyperframes_transition").length, oldBoundaries, newBoundaries };
+}
+
+/**
+ * Moves two explicit, non-overlapping output intervals to the front of an
+ * existing V2 sequence. Source-local ranges are retained verbatim; only the
+ * assembled order and narration output offsets change. Captions are derived
+ * later from immutable transcript evidence and therefore follow this updated
+ * plan rather than retaining stale output timestamps.
+ */
+export function reorderOutputRanges(plan, { start, end, nextStart, nextEnd }, sourceCatalog) {
+  const { next, clips } = visibleSequence(plan, sourceCatalog);
+  const total = outputDuration(clips);
+  for (const [rangeStart, rangeEnd] of [[start, end], [nextStart, nextEnd]]) {
+    try { validateOutputTimestampRange({ start: rangeStart, end: rangeEnd, duration: total }); }
+    catch (error) { throw new Error(error.message.replace("uploaded video", "current edit")); }
+  }
+  if (!(end <= nextStart || nextEnd <= start)) throw new Error("The two moved ranges overlap. Please use two separate, non-overlapping sections.");
+
+  const selections = [{ start, end }, { start: nextStart, end: nextEnd }];
+  const orderedSelections = [...selections].sort((left, right) => left.start - right.start);
+  const remaining = [];
+  let cursor = 0;
+  for (const selection of orderedSelections) {
+    remaining.push(...splitOutputRange(clips, cursor, selection.start));
+    cursor = selection.end;
+  }
+  remaining.push(...splitOutputRange(clips, cursor, total));
+  const reordered = [
+    ...splitOutputRange(clips, start, end),
+    ...splitOutputRange(clips, nextStart, nextEnd),
+    ...remaining
+  ];
+  if (!reordered.length || Math.abs(outputDuration(reordered) - total) > 0.001) throw new Error("That reorder could not preserve the current edit timeline");
+
+  const oldPieces = outputPieces(clips);
+  const oldSegments = [
+    { oldStart: start, oldEnd: end, newStart: 0 },
+    { oldStart: nextStart, oldEnd: nextEnd, newStart: end - start }
+  ];
+  let newCursor = (end - start) + (nextEnd - nextStart);
+  for (const part of [{ start: 0, end: orderedSelections[0].start }, ...orderedSelections.map((selection, index) => ({ start: selection.end, end: orderedSelections[index + 1]?.start ?? total }))]) {
+    if (part.end <= part.start) continue;
+    oldSegments.push({ oldStart: part.start, oldEnd: part.end, newStart: newCursor });
+    newCursor += part.end - part.start;
+  }
+  const withNarration = remapNarrationForReorder(next, oldSegments);
+  const newPieces = outputPieces(reordered);
+  const transitions = remapTransitionsForReorder(withNarration, oldPieces, newPieces);
+  const sequence = { type: "sequence", clips: reordered };
+  return {
+    plan: { ...next, version: "2", operations: [sequence, ...transitions.operations.filter((operation) => !["sequence", "trim", "merge"].includes(operation?.type))] },
+    transitionRemovedCount: transitions.removedCount
+  };
+}
+
+/** Reorder whole current timeline clips while retaining source-local ranges and remapping time-bound operations. */
+export function moveSequenceClip(plan, fromIndex, toIndex, sourceCatalog) {
+  const { next, clips } = visibleSequence(plan, sourceCatalog);
+  if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) || fromIndex < 0 || toIndex < 0 || fromIndex >= clips.length || toIndex >= clips.length) {
+    throw new Error("That clip position is outside the current timeline.");
+  }
+  if (fromIndex === toIndex) return { plan: next, transitionRemovedCount: 0 };
+  const reordered = [...clips];
+  const [moving] = reordered.splice(fromIndex, 1);
+  reordered.splice(toIndex, 0, moving);
+  const oldPieces = outputPieces(clips);
+  let newCursor = 0;
+  const newPieces = reordered.map((clip) => {
+    const piece = { ...clip, outputStart: newCursor, outputEnd: newCursor + clip.end - clip.start };
+    newCursor = piece.outputEnd;
+    return piece;
+  });
+  const segments = oldPieces.map((oldPiece) => {
+    const replacement = newPieces.find((piece) => piece.sourceId === oldPiece.sourceId && Math.abs(piece.start - oldPiece.start) < 0.001 && Math.abs(piece.end - oldPiece.end) < 0.001);
+    if (!replacement) throw new Error("The clip move could not preserve the current source ranges.");
+    return { oldStart: oldPiece.outputStart, oldEnd: oldPiece.outputEnd, newStart: replacement.outputStart };
+  });
+  const withNarration = remapNarrationForReorder(next, segments);
+  const transitions = remapTransitionsForReorder(withNarration, oldPieces, newPieces);
+  return {
+    plan: { ...next, version: "2", operations: [{ type: "sequence", clips: reordered }, ...transitions.operations.filter((operation) => !["sequence", "trim", "merge"].includes(operation?.type))] },
+    transitionRemovedCount: transitions.removedCount
+  };
+}
+
 function visibleSequence(plan, sourceCatalog) {
   const next = clone(plan || { version: sourceCatalog.length > 1 ? "2" : "1", operations: [] });
   let sequence = next.operations.find((operation) => operation.type === "sequence");
@@ -76,6 +230,11 @@ export function removeOutputInterval(plan, start, end, sourceCatalog) {
 
 function resetStyle(plan) {
   return { ...clone(plan), operations: plan.operations.filter((operation) => !STYLE_TYPES.has(operation.type)) };
+}
+
+function numberOfSeconds(value) {
+  const words = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  return words[value] || Number(value);
 }
 
 function mergeSupportedFollowUp(priorPlan, operations) {

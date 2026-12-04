@@ -1,0 +1,254 @@
+import { moveSequenceClip, removeOutputInterval, validateConversationPlan } from "./conversation-state.js";
+
+export const CONVERSATIONAL_AGENT_TOOLS = Object.freeze([Object.freeze({
+  name: "apply_project_edits",
+  description: "Apply one or more supported edits to the supplied current Cliponaut project. Use stable sourceId values from the project context. Resolve ordinal references against the current timeline order. Reject ambiguity and unsupported edits.",
+  input_schema: {
+    type: "object",
+    properties: {
+      operations: {
+        type: "array", minItems: 1, maxItems: 5,
+        items: { oneOf: [
+          { type: "object", properties: { type: { const: "trim_start" }, sourceId: { type: "string", minLength: 1 }, seconds: { type: "number", exclusiveMinimum: 0, maximum: 180 } }, required: ["type", "sourceId", "seconds"], additionalProperties: false },
+          { type: "object", properties: { type: { const: "move_before" }, sourceId: { type: "string", minLength: 1 }, beforeSourceId: { type: "string", minLength: 1 } }, required: ["type", "sourceId", "beforeSourceId"], additionalProperties: false },
+          { type: "object", properties: { type: { const: "move_after" }, sourceId: { type: "string", minLength: 1 }, afterSourceId: { type: "string", minLength: 1 } }, required: ["type", "sourceId", "afterSourceId"], additionalProperties: false },
+          { type: "object", properties: { type: { const: "undo_last_move" } }, required: ["type"], additionalProperties: false },
+          { type: "object", properties: { type: { const: "add_text_layer" }, text: { type: "string", minLength: 1, maxLength: 500 }, start: { type: "number", minimum: 0 }, end: { type: "number", exclusiveMinimum: 0 }, font: { type: "string", minLength: 1, maxLength: 40 }, size: { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] }, color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" }, weight: { type: "string", enum: ["regular", "bold"] }, position: { type: "string", enum: ["top-left", "top-center", "top-right", "upper-third", "center", "center-left", "center-right", "bottom-left", "bottom-center", "bottom-right"] }, alignment: { type: "string", enum: ["left", "center", "right"] }, offsetY: { type: "number", minimum: -0.2, maximum: 0.2 }, letterSpacing: { type: "number", minimum: -2, maximum: 12 }, runs: { type: "array", minItems: 1, maxItems: 20, items: { type: "object", properties: { text: { type: "string", minLength: 1 }, font: { type: "string", minLength: 1 }, size: { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] }, color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" }, weight: { type: "string", enum: ["regular", "bold"] }, letterSpacing: { type: "number", minimum: -2, maximum: 12 } }, required: ["text"], additionalProperties: false } } }, required: ["type", "text", "start", "end", "font"], additionalProperties: false },
+          { type: "object", properties: { type: { const: "update_text_layer" }, layerId: { type: "string", minLength: 1, maxLength: 100 }, set: { type: "object", minProperties: 1, maxProperties: 10, properties: { start: { type: "number", minimum: 0 }, end: { type: "number", exclusiveMinimum: 0 }, font: { type: "string", minLength: 1, maxLength: 40 }, size: { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] }, color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" }, weight: { type: "string", enum: ["regular", "bold"] }, position: { type: "string", enum: ["top-left", "top-center", "top-right", "upper-third", "center", "center-left", "center-right", "bottom-left", "bottom-center", "bottom-right"] }, alignment: { type: "string", enum: ["left", "center", "right"] }, offsetY: { type: "number", minimum: -0.2, maximum: 0.2 }, letterSpacing: { type: "number", minimum: -2, maximum: 12 }, runs: { type: "array", minItems: 1, maxItems: 20, items: { type: "object", properties: { text: { type: "string", minLength: 1 }, font: { type: "string", minLength: 1 }, size: { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] }, color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" }, weight: { type: "string", enum: ["regular", "bold"] }, letterSpacing: { type: "number", minimum: -2, maximum: 12 } }, required: ["text"], additionalProperties: false } } }, additionalProperties: false } }, required: ["type", "layerId", "set"], additionalProperties: false },
+          { type: "object", properties: { type: { const: "undo_last_edit" } }, required: ["type"], additionalProperties: false }
+        ] }
+      }
+    }, required: ["operations"], additionalProperties: false
+  }
+})]);
+
+function fail(message) { throw new Error(message); }
+function sequenceOf(plan) { return plan.operations.find((operation) => operation.type === "sequence"); }
+function round(value) { return Math.round(value * 1_000_000) / 1_000_000; }
+
+function validateProject(project) {
+  if (!project || typeof project !== "object" || typeof project.id !== "string" || project.id.length > 100) fail("The current project is invalid.");
+  if (!Array.isArray(project.sources) || project.sources.length < 1 || project.sources.length > 5 || !Array.isArray(project.timeline) || !project.plan) fail("The project must contain one to five source videos and a current timeline.");
+  const sourceIds = new Set();
+  const sourceCatalog = project.sources.map((source, index) => {
+    if (!source || typeof source.sourceId !== "string" || !source.sourceId || sourceIds.has(source.sourceId) || typeof source.name !== "string" || !source.name || source.name.length > 255
+      || !Number.isFinite(source.duration) || source.duration <= 0 || !Number.isInteger(source.ordinal) || source.ordinal < 1 || source.ordinal > 5) fail("A source video has invalid or duplicate identity metadata.");
+    sourceIds.add(source.sourceId);
+    return { sourceId: source.sourceId, index, ordinal: source.ordinal, filename: source.name, name: source.name, duration: source.duration, width: source.width, height: source.height, hasAudio: source.hasAudio };
+  });
+  const timelineIds = new Set();
+  for (const clip of project.timeline) {
+    if (!clip || typeof clip.clipId !== "string" || !clip.clipId || timelineIds.has(clip.clipId) || !sourceIds.has(clip.sourceId)) fail("The timeline contains an unknown source or duplicate clip identity.");
+    timelineIds.add(clip.clipId);
+  }
+  const plan = validateConversationPlan(project.plan, sourceCatalog);
+  const planned = sequenceOf(plan)?.clips || [];
+  if (planned.length !== project.timeline.length || planned.some((clip, index) => {
+    const timelineClip = project.timeline[index];
+    return clip.sourceId !== timelineClip.sourceId || Math.abs(clip.start - timelineClip.start) > 0.001 || Math.abs(clip.end - timelineClip.end) > 0.001;
+  })) fail("The current project plan and timeline do not match.");
+  return { sourceCatalog, plan };
+}
+
+function timelineFromPlan(plan, priorTimeline) {
+  const ids = new Map(priorTimeline.map((clip) => [clip.sourceId, clip.clipId]));
+  return sequenceOf(plan).clips.map((clip) => {
+    const clipId = ids.get(clip.sourceId);
+    if (!clipId) fail(`The edit lost stable clip identity for ${clip.sourceId}.`);
+    return { clipId, sourceId: clip.sourceId, start: round(clip.start), end: round(clip.end) };
+  });
+}
+
+function currentIndex(timeline, sourceId) {
+  const indexes = timeline.map((clip, index) => clip.sourceId === sourceId ? index : -1).filter((index) => index >= 0);
+  if (indexes.length !== 1) fail(indexes.length ? `${sourceId} appears more than once in the current timeline; the edit is ambiguous.` : `${sourceId} is not currently on the timeline.`);
+  return indexes[0];
+}
+
+function applyMove(plan, timeline, sourceId, targetId, direction, sourceCatalog) {
+  if (sourceId === targetId) fail("A clip cannot be moved relative to itself.");
+  const from = currentIndex(timeline, sourceId);
+  const target = currentIndex(timeline, targetId);
+  if (from === target || (direction === "before" && from < target) || (direction === "after" && from > target)) return { plan, timeline, moved: false };
+  const to = target;
+  const result = moveSequenceClip(plan, from, to, sourceCatalog);
+  const nextPlan = validateConversationPlan(result.plan, sourceCatalog);
+  const nextTimeline = timelineFromPlan(nextPlan, timeline);
+  return { plan: nextPlan, timeline: nextTimeline, moved: true, transitionRemovedCount: result.transitionRemovedCount };
+}
+
+function undoLastMove(plan, timeline, history, sourceCatalog) {
+  let historyIndex = -1;
+  for (let index = history.length - 1; index >= 0; index -= 1) if (history[index]?.type === "move") { historyIndex = index; break; }
+  if (historyIndex < 0) fail("There is no previous move to undo. The project is unchanged.");
+  const move = history[historyIndex];
+  const currentOrder = timeline.map((clip) => clip.sourceId);
+  if (!Array.isArray(move.beforeOrder) || move.beforeOrder.length !== currentOrder.length || move.beforeOrder.some((id) => !currentOrder.includes(id))) fail("The saved move cannot be safely undone in the current timeline.");
+  let nextPlan = plan;
+  let nextTimeline = timeline;
+  for (let index = 0; index < move.beforeOrder.length; index += 1) {
+    const from = nextTimeline.findIndex((clip) => clip.sourceId === move.beforeOrder[index]);
+    if (from !== index) {
+      const result = moveSequenceClip(nextPlan, from, index, sourceCatalog);
+      nextPlan = validateConversationPlan(result.plan, sourceCatalog);
+      nextTimeline = timelineFromPlan(nextPlan, nextTimeline);
+    }
+  }
+  const nextHistory = history.filter((_, index) => index !== historyIndex);
+  return { plan: nextPlan, timeline: nextTimeline, history: nextHistory };
+}
+
+function restoreTypography(plan, history) {
+  const historyIndex = history.findLastIndex((entry) => entry?.type === "typography");
+  if (historyIndex < 0) fail("There is no previous typography change to undo.");
+  const priorTitles = history[historyIndex].beforeTitles;
+  if (!Array.isArray(priorTitles)) fail("The saved typography change cannot be safely undone.");
+  const operations = plan.operations.filter((operation) => operation.type !== "title").concat(structuredClone(priorTitles));
+  return { plan: { ...plan, operations }, history: history.filter((_, index) => index !== historyIndex) };
+}
+
+/** Create a per-request, project-bound edit tool. All changes stay in memory until the browser persists the returned project. */
+export function createConversationalProjectTools(inputProject) {
+  const { sourceCatalog } = validateProject(inputProject);
+  let project = structuredClone(inputProject);
+  let plan = validateConversationPlan(project.plan, sourceCatalog);
+  let timeline = structuredClone(project.timeline);
+  let history = Array.isArray(project.editHistory) ? structuredClone(project.editHistory).slice(-30) : [];
+  const applied = [];
+
+  return {
+    async apply_project_edits({ operations }) {
+      if (!Array.isArray(operations) || !operations.length || operations.length > 5) fail("Provide one to five supported edit operations.");
+      const checkpoint = { project, plan, timeline, history, appliedCount: applied.length };
+      try {
+      for (const operation of operations) {
+        if (!operation || typeof operation !== "object" || Array.isArray(operation)) fail("An edit operation must be an object.");
+        if (operation.type === "trim_start") {
+          if (Object.keys(operation).some((key) => !["type", "sourceId", "seconds"].includes(key)) || typeof operation.sourceId !== "string" || !Number.isFinite(operation.seconds) || operation.seconds <= 0 || operation.seconds > 180) fail("The trim request is outside the supported range.");
+          const index = currentIndex(timeline, operation.sourceId);
+          const target = timeline[index];
+          if (target.end - target.start - operation.seconds < 0.1) fail("That trim would leave the clip shorter than 0.1 seconds. The project is unchanged.");
+          const outputStart = timeline.slice(0, index).reduce((sum, clip) => sum + clip.end - clip.start, 0);
+          const next = removeOutputInterval(plan, outputStart, outputStart + operation.seconds, sourceCatalog);
+          plan = validateConversationPlan(next, sourceCatalog);
+          timeline = timelineFromPlan(plan, timeline);
+          applied.push({ type: "trim_start", sourceId: operation.sourceId, seconds: operation.seconds, status: "applied" });
+          continue;
+        }
+        if (operation.type === "move_before" || operation.type === "move_after") {
+          const keys = operation.type === "move_before" ? ["type", "sourceId", "beforeSourceId"] : ["type", "sourceId", "afterSourceId"];
+          if (Object.keys(operation).some((key) => !keys.includes(key)) || typeof operation.sourceId !== "string" || typeof operation[keys[2]] !== "string") fail("The move request is invalid.");
+          const beforeOrder = timeline.map((clip) => clip.sourceId);
+          const result = applyMove(plan, timeline, operation.sourceId, operation[keys[2]], operation.type === "move_before" ? "before" : "after", sourceCatalog);
+          if (result.moved) {
+            plan = result.plan;
+            timeline = result.timeline;
+            history.push({ type: "move", beforeOrder, afterOrder: timeline.map((clip) => clip.sourceId), at: new Date().toISOString() });
+          }
+          applied.push({ type: operation.type, sourceId: operation.sourceId, targetSourceId: operation[keys[2]], status: result.moved ? "applied" : "already_in_position", transitionRemovedCount: result.transitionRemovedCount || 0 });
+          continue;
+        }
+        if (operation.type === "undo_last_move" && Object.keys(operation).length === 1) {
+          const undone = undoLastMove(plan, timeline, history, sourceCatalog);
+          plan = undone.plan;
+          timeline = undone.timeline;
+          history = undone.history;
+          applied.push({ type: "undo_last_move", status: "applied" });
+          continue;
+        }
+        if (operation.type === "add_text_layer") {
+          const allowed = ["type", "text", "start", "end", "font", "size", "color", "weight", "position", "alignment", "offsetY", "letterSpacing", "runs"];
+          if (Object.keys(operation).some((key) => !allowed.includes(key))) fail("The title request contains unsupported fields.");
+          const duration = timeline.reduce((sum, clip) => sum + clip.end - clip.start, 0);
+          if (operation.end > duration || operation.end <= operation.start) fail("Title timing must fall inside the current edited composition.");
+          const beforeTitles = plan.operations.filter((item) => item.type === "title").map((item) => structuredClone(item));
+          const title = { ...operation, layerId: `title-${crypto.randomUUID()}`, type: "title", position: operation.position || "upper-third", size: operation.size ?? "medium", color: operation.color || "#FFFFFF", weight: operation.weight || "regular", alignment: operation.alignment || "center", offsetY: operation.offsetY ?? 0, ...(operation.runs ? {} : { runs: [{ text: operation.text }] }) };
+          const nextPlan = validateConversationPlan({ ...plan, operations: [...plan.operations, title] }, sourceCatalog);
+          if (nextPlan.operations.filter((item) => item.type === "title").length > 20) fail("A project can contain at most 20 timed text layers.");
+          history.push({ type: "typography", layerId: title.layerId, beforeTitles, afterTitles: nextPlan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
+          plan = nextPlan;
+          applied.push({ type: "add_text_layer", layerId: title.layerId, text: title.text, start: title.start, end: title.end, status: "applied" });
+          continue;
+        }
+        if (operation.type === "update_text_layer") {
+          if (Object.keys(operation).some((key) => !["type", "layerId", "set"].includes(key)) || typeof operation.layerId !== "string" || !operation.set || typeof operation.set !== "object" || Array.isArray(operation.set) || !Object.keys(operation.set).length) fail("The title update is invalid.");
+          const titleIndex = plan.operations.findIndex((item) => item.type === "title" && item.layerId === operation.layerId);
+          if (titleIndex < 0) fail("That text layer is no longer in the current project.");
+          const beforeTitles = plan.operations.filter((item) => item.type === "title").map((item) => structuredClone(item));
+          const operations = [...plan.operations];
+          operations[titleIndex] = { ...operations[titleIndex], ...operation.set };
+          const duration = timeline.reduce((sum, clip) => sum + clip.end - clip.start, 0);
+          const updated = operations[titleIndex];
+          if (updated.start < 0 || updated.end > duration || updated.end <= updated.start) fail("Updated title timing must fall inside the current edited composition.");
+          plan = validateConversationPlan({ ...plan, operations }, sourceCatalog);
+          history.push({ type: "typography", layerId: operation.layerId, beforeTitles, afterTitles: plan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
+          applied.push({ type: "update_text_layer", layerId: operation.layerId, text: updated.text, status: "applied" });
+          continue;
+        }
+        if (operation.type === "undo_last_edit" && Object.keys(operation).length === 1) {
+          const last = history.at(-1);
+          if (!last) fail("There is no previous edit to undo.");
+          if (last.type === "typography") {
+            const restored = restoreTypography(plan, history);
+            plan = validateConversationPlan(restored.plan, sourceCatalog);
+            history = restored.history;
+            applied.push({ type: "undo_last_edit", reverted: "typography", layerId: last.layerId, status: "applied" });
+          } else if (last.type === "move") {
+            const undone = undoLastMove(plan, timeline, history, sourceCatalog);
+            plan = undone.plan;
+            timeline = undone.timeline;
+            history = undone.history;
+            applied.push({ type: "undo_last_edit", reverted: "move", status: "applied" });
+          } else fail("The latest project change cannot be safely undone.");
+          continue;
+        }
+        fail(`The requested operation “${String(operation.type || "unknown").slice(0, 40)}” is not supported.`);
+      }
+      const titleLayers = plan.operations.filter((item) => item.type === "title");
+      const selectedChange = applied.findLast((item) => ["add_text_layer", "update_text_layer"].includes(item.type));
+      const requestedSelection = selectedChange?.layerId || project.selectedTextLayerId;
+      const selectedTextLayerId = titleLayers.some((item) => item.layerId === requestedSelection) ? requestedSelection : titleLayers[0]?.layerId || null;
+      project = { ...project, plan, timeline, editHistory: history, selectedTextLayerId };
+      return { applied: structuredClone(applied), project: structuredClone(project) };
+      } catch (error) {
+        project = checkpoint.project;
+        plan = checkpoint.plan;
+        timeline = checkpoint.timeline;
+        history = checkpoint.history;
+        applied.length = checkpoint.appliedCount;
+        throw error;
+      }
+    }
+  };
+}
+
+export function summarizeConversationalEditResult(applied, project) {
+  if (!Array.isArray(applied) || !applied.length) fail("No edit was executed.");
+  const labels = new Map(project.sources.map((source) => [source.sourceId, source.name]));
+  return applied.map((operation) => {
+    if (operation.type === "trim_start") return `Removed the first ${operation.seconds} seconds from ${labels.get(operation.sourceId)}.`;
+    if (operation.type === "move_before") return operation.status === "already_in_position" ? `${labels.get(operation.sourceId)} is already before ${labels.get(operation.targetSourceId)}.` : `Moved ${labels.get(operation.sourceId)} before ${labels.get(operation.targetSourceId)}.`;
+    if (operation.type === "move_after") return operation.status === "already_in_position" ? `${labels.get(operation.sourceId)} is already after ${labels.get(operation.targetSourceId)}.` : `Moved ${labels.get(operation.sourceId)} after ${labels.get(operation.targetSourceId)}.`;
+    if (operation.type === "undo_last_move") return "Undid the last move and kept the current source trims.";
+    if (operation.type === "add_text_layer") return `Added “${operation.text}” from ${operation.start.toFixed(2)}s to ${operation.end.toFixed(2)}s.`;
+    if (operation.type === "update_text_layer") return `Updated the existing title “${operation.text}”.`;
+    if (operation.type === "undo_last_edit") return operation.reverted === "typography" ? "Undid the last typography change. The title, footage, and other edits remain." : "Undid the last timeline move.";
+    return "Applied a supported edit.";
+  }).join(" ");
+}
+
+export function conversationalAgentContext(project) {
+  const sources = project.sources.map(({ sourceId, ordinal, name, duration, width, height, hasAudio }) => ({ sourceId, ordinal, filename: name, durationSeconds: duration, width, height, hasAudio }));
+  const recentHistory = (Array.isArray(project.messages) ? project.messages : []).slice(-12).map(({ role, text }) => ({ role, text: String(text || "").slice(0, 1000) }));
+  return {
+    projectId: project.id,
+    revision: project.revision,
+    sources,
+    currentTimeline: project.timeline.map((clip, index) => ({ position: index + 1, clipId: clip.clipId, sourceId: clip.sourceId, sourceIn: clip.start, sourceOut: clip.end, durationSeconds: round(clip.end - clip.start), filename: project.sources.find((source) => source.sourceId === clip.sourceId)?.name })),
+    currentPlan: project.plan,
+    selectedTextLayerId: project.selectedTextLayerId || null,
+    textLayers: (project.plan.operations || []).filter((operation) => operation.type === "title").map(({ layerId, text, start, end, font, size, color, weight, position, alignment, offsetY, runs }) => ({ layerId, text, start, end, font, size, color, weight, position, alignment, offsetY, runs })),
+    editHistory: Array.isArray(project.editHistory) ? project.editHistory.slice(-20) : [],
+    recentConversation: recentHistory
+  };
+}

@@ -24,8 +24,9 @@ test("Google Fonts previews only build allowlisted stylesheet URLs", () => {
 
 test("Browse availability must not overclaim export readiness", () => {
   assert.equal(findGoogleFontByFamily("Inter")?.exportReady, true);
-  assert.equal(findGoogleFontByFamily("Anton")?.exportReady, false);
-  assert.equal(findGoogleFontByFamily("Bebas Neue")?.exportReady, false);
+  assert.equal(findGoogleFontByFamily("Anton")?.exportReady, true);
+  assert.equal(findGoogleFontByFamily("Bebas Neue")?.exportReady, true);
+  assert.equal(findGoogleFontByFamily("Noto Sans")?.exportReady, false);
   assert.ok(searchGoogleFonts({ limit: 500 }).families.length <= 60);
   assert.ok(searchGoogleFonts({ query: "X".repeat(81) }).total === 0);
 });

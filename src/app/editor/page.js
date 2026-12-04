@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { ConversationalEditor } from "@/components/cliponaut/ConversationalEditor";
 
-export default function LegacyEditorPage() {
-  redirect("/");
+export default function EditorPage() {
+  return <ConversationalEditor />;
 }

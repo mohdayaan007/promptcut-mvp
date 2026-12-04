@@ -24,6 +24,584 @@ body {
   color: #171717;
 }
 
+.conversational-editor {
+  width: min(1600px, 100% - 40px);
+  margin: 0 auto;
+  padding: 16px 0 32px;
+}
+
+.conversational-editor-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 14px;
+}
+
+.conversational-editor-heading h1 {
+  max-width: 690px;
+  margin: 0;
+  font-size: clamp(1.35rem, 2vw, 1.9rem);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+}
+
+.conversational-editor-heading p:not(.cliponaut-panel-kicker) {
+  max-width: 640px;
+  margin: 13px 0 0;
+  color: #67635f;
+  line-height: 1.55;
+}
+
+.conversational-upload-card,
+.conversational-card {
+  border: 1px solid #e8e2dc;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgb(40 31 22 / 4%);
+}
+
+.conversational-upload-card {
+  display: grid;
+  justify-items: center;
+  padding: clamp(28px, 6vw, 64px) 24px;
+  text-align: center;
+}
+
+.conversational-upload-icon {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  place-items: center;
+  border-radius: 16px;
+  background: #e9f7f0;
+  color: #168451;
+  font-size: 1.8rem;
+}
+
+.conversational-upload-card h2 {
+  margin: 18px 0 0;
+  font-size: 1.5rem;
+}
+
+.conversational-upload-card p {
+  max-width: 560px;
+  margin: 9px 0 20px;
+  color: #706b66;
+  line-height: 1.5;
+}
+
+.conversational-selected-video-list {
+  display: grid;
+  width: min(100%, 620px);
+  gap: 8px;
+  margin: 20px 0 4px;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.conversational-selected-video-list li {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid #e8e2dc;
+  border-radius: 11px;
+  background: #fcfbf9;
+}
+
+.conversational-selected-video-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+  text-align: left;
+}
+
+.conversational-remove-video {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid #ded8d2;
+  border-radius: 9px;
+  background: #fff;
+  color: #514b45;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.conversational-remove-video:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.conversational-primary-button,
+.conversational-secondary-button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid #171717;
+  border-radius: 11px;
+  background: #171717;
+  color: #fff;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.conversational-secondary-button {
+  border-color: #dcd6d0;
+  background: #fff;
+  color: #292623;
+}
+
+.conversational-primary-button:disabled,
+.conversational-secondary-button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.conversational-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(250px, 0.7fr) minmax(300px, 0.8fr) minmax(330px, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.conversational-card {
+  min-width: 0;
+  padding: 16px;
+}
+
+.conversational-preview-card {
+  position: sticky;
+  top: 12px;
+}
+
+.conversational-media-column {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+
+.conversational-new-project-button { white-space: nowrap; }
+
+.conversational-add-source-button,
+.conversational-undo-button,
+.conversational-fullscreen-button {
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid #ded8d2;
+  border-radius: 9px;
+  background: #fff;
+  color: #292623;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.conversational-add-source-button {
+  width: 100%;
+  margin: -4px 0 12px;
+  border-style: dashed;
+}
+
+.conversational-add-source-button:disabled,
+.conversational-undo-button:disabled,
+.conversational-fullscreen-button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.conversational-preview-meta { display: flex; align-items: center; gap: 8px; }
+
+.conversational-source-list li {
+  grid-template-columns: minmax(72px, 0.38fr) minmax(0, 1fr) 30px;
+  gap: 8px;
+  padding: 7px;
+}
+
+.conversational-source-remove {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid #e4ded8;
+  border-radius: 8px;
+  background: #fff;
+  color: #6f332f;
+  font: inherit;
+  font-size: 1.1rem;
+  cursor: pointer;
+}
+
+.conversational-source-remove:disabled { cursor: not-allowed; opacity: 0.35; }
+
+.conversational-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.conversational-card-heading h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.conversational-card-heading .cliponaut-panel-kicker {
+  margin-bottom: 4px;
+}
+
+.conversational-duration,
+.conversational-muted {
+  color: #6f6a65;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.conversational-player-wrap {
+  width: 100%;
+  max-height: calc(100svh - 150px);
+  aspect-ratio: var(--editor-aspect, 9 / 16);
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #111;
+}
+
+.conversational-player-wrap:fullscreen {
+  display: grid;
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  aspect-ratio: auto;
+  place-items: center;
+  padding: 16px;
+  background: #050505;
+}
+
+.conversational-player-wrap hyperframes-player {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.conversational-playback-controls {
+  display: grid;
+  grid-template-columns: 38px minmax(40px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.conversational-play-button {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid #ded8d2;
+  border-radius: 50%;
+  background: #fff;
+  color: #171717;
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.conversational-playback-controls input[type="range"] {
+  width: 100%;
+  accent-color: #168451;
+  cursor: pointer;
+}
+
+.conversational-playback-time {
+  color: #605b56;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.conversational-source-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversational-source-list li {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(92px, 0.42fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 9px;
+  border: 1px solid #eee9e4;
+  border-radius: 11px;
+  background: #fcfbf9;
+}
+
+.conversational-source-video {
+  display: block;
+  width: 100%;
+  max-height: 116px;
+  aspect-ratio: 16 / 9;
+  border-radius: 7px;
+  background: #151515;
+  object-fit: contain;
+}
+
+.conversational-source-size {
+  flex: 0 0 auto;
+  color: #77716b;
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.conversational-timeline {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.conversational-timeline li {
+  display: grid;
+  min-width: 0;
+  min-height: 106px;
+  align-content: space-between;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid #e6e0da;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #f1ede8, #e5efe8);
+}
+
+.conversational-title-layers { display: grid; gap: 8px; margin-top: 18px; }
+.conversational-title-layers h3 { margin: 0; font-size: .95rem; }
+.conversational-title-layer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(125px, .72fr); gap: 8px; align-items: center; padding: 9px; border: 1px solid #e6e0da; border-radius: 10px; background: #fff; }
+.conversational-title-layer.is-selected { border-color: #397554; box-shadow: 0 0 0 2px rgb(57 117 84 / 12%); }
+.conversational-title-layer-select { display: grid; min-width: 0; gap: 4px; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.conversational-title-layer-select strong { overflow: hidden; color: #201f1d; font-size: .82rem; text-overflow: ellipsis; white-space: nowrap; }
+.conversational-title-layer-select span { color: #77716b; font-size: .7rem; }
+.conversational-title-layer select { min-width: 0; max-width: 100%; min-height: 34px; border: 1px solid #ddd7d1; border-radius: 7px; background: #fff; color: #282622; font: inherit; font-size: .75rem; }
+
+.conversational-drag-handle {
+  width: 32px;
+  min-height: 28px;
+  justify-self: end;
+  border: 1px solid #dcd6d0;
+  border-radius: 7px;
+  background: #fff;
+  color: #69635e;
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+}
+
+.conversational-drag-handle:active { cursor: grabbing; }
+.conversational-drag-handle:disabled { cursor: wait; opacity: 0.5; }
+
+.conversational-clip-number {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  color: #246144;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.conversational-clip-copy {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.conversational-clip-copy strong,
+.conversational-clip-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversational-clip-copy strong {
+  font-size: 0.76rem;
+}
+
+.conversational-clip-copy span,
+.conversational-clip-duration {
+  color: #67635f;
+  font-size: 0.67rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.conversational-messages {
+  display: grid;
+  min-height: 100px;
+  flex: 1 1 auto;
+  gap: 10px;
+  overflow-y: auto;
+  padding: 2px 2px 10px;
+}
+
+.conversational-message {
+  width: fit-content;
+  max-width: 90%;
+  padding: 10px 13px;
+  border-radius: 13px;
+  background: #f4f1ed;
+}
+
+.conversational-message.is-user {
+  justify-self: end;
+  background: #e9f7f0;
+}
+
+.conversational-message span {
+  color: #77716b;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.conversational-message p {
+  margin: 3px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.conversational-composer {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #eee9e4;
+}
+
+.conversational-composer textarea {
+  width: 100%;
+  min-height: 82px;
+  resize: vertical;
+  padding: 12px;
+  border: 1px solid #ded8d2;
+  border-radius: 11px;
+  background: #fff;
+  color: #171717;
+  font: inherit;
+}
+
+.conversational-composer .conversational-primary-button {
+  justify-self: end;
+}
+
+.conversational-footnote,
+.conversational-status,
+.conversational-error {
+  margin: 12px 0 0;
+  color: #746f69;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.conversational-status {
+  color: #26724a;
+}
+
+.conversational-error {
+  padding: 11px 13px;
+  border: 1px solid #f2c6c4;
+  border-radius: 11px;
+  background: #fff6f5;
+  color: #a32723;
+}
+
+@media (min-width: 1081px) {
+  .conversational-conversation-card {
+    position: sticky;
+    top: 12px;
+    display: flex;
+    height: min(740px, calc(100svh - 108px));
+    min-height: 470px;
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 1080px) {
+  .conversational-editor-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .conversational-conversation-card { min-height: 430px; }
+
+  .conversational-preview-card {
+    position: static;
+  }
+
+  .conversational-player-wrap {
+    width: min(100%, 560px);
+    max-height: 70svh;
+  }
+}
+
+@media (max-width: 560px) {
+  .conversational-editor {
+    width: calc(100% - 32px);
+    padding-top: 12px;
+  }
+
+  .conversational-editor-heading {
+    display: grid;
+    align-items: start;
+    gap: 14px;
+    margin-bottom: 17px;
+  }
+
+  .conversational-editor-heading h1 {
+    font-size: clamp(1.85rem, 9vw, 2.5rem);
+  }
+
+  .conversational-editor-heading h1 { font-size: 1.5rem; }
+
+  .conversational-card {
+    padding: 15px;
+    border-radius: 16px;
+  }
+
+  .conversational-selected-video-list li {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .conversational-selected-video-list .conversational-muted {
+    grid-column: 2;
+  }
+
+  .conversational-remove-video {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+
+  .conversational-timeline {
+    grid-template-columns: repeat(5, minmax(104px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+
+  .conversational-timeline li { min-height: 102px; }
+
+  .conversational-player-wrap { width: 100%; }
+  .conversational-conversation-card { min-height: 56svh; }
+  .conversational-new-project-button { padding-inline: 12px; }
+}
+
 .cliponaut-recovery-backdrop {
   position: fixed;
   z-index: 50;

@@ -9,6 +9,7 @@ export function AppHeader() {
       </Link>
 
       <nav className="cliponaut-header-links" aria-label="Primary navigation">
+        <Link href="/editor">Edit with chat</Link>
         <Link href="/pricing">Pricing</Link>
         <Link href="/account">Account</Link>
         <Link href="/contact">Support</Link>
