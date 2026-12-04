@@ -1,21 +1,17 @@
 import { customerSessionToken } from "@/lib/customer-auth";
 import { getCustomerSession } from "@/lib/jobs/job-store";
 import { createConversationalProjectIdentity } from "@/lib/editor-core/conversational-project-identity";
+import { isTrustedCustomerOrigin } from "@/lib/customer-request-origin";
 
 export const runtime = "nodejs";
 
-function sameOrigin(request) {
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  try { return new URL(origin).host === new URL(request.url).host; } catch { return false; }
-}
-
 export function createConversationalProjectIdentityHandler({
+  env = process.env,
   sessionResolver = (request) => getCustomerSession(customerSessionToken(request)),
   identityFactory = createConversationalProjectIdentity
 } = {}) {
   return async function POST(request) {
-    if (!sameOrigin(request)) return Response.json({ error: "Sign in from Cliponaut to start this project." }, { status: 403 });
+    if (!isTrustedCustomerOrigin(request, env)) return Response.json({ error: "This project request must come from the configured Cliponaut origin." }, { status: 403 });
     try {
       const session = await sessionResolver(request);
       if (!session?.subscriber_id) return Response.json({ error: "Sign in with Google to start editing. Your selected videos are still available in this browser." }, { status: 401 });

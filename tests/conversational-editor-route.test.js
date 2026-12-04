@@ -27,7 +27,7 @@ function projectWithSources(count) {
 
 function handler({ session = { subscriber_id: SUBSCRIBER_ID }, env = {}, agentRunner = async () => { throw new Error("Claude preflight blocked: disabled"); } } = {}) {
   return createConversationalEditHandler({
-    env,
+    env: { NODE_ENV: "test", CUSTOMER_CHECKOUT_ORIGIN: "http://localhost", ...env },
     sessionResolver: async () => session,
     projectIdentityVerifier: (token, subscriberId) => token === "server-signed-test-token" && subscriberId === SUBSCRIBER_ID ? { projectId: "server-project-test" } : null,
     agentRunner
@@ -62,7 +62,7 @@ test("unauthenticated edit requests are rejected before fallback or agent execut
 
 test("a client-supplied ID or another account's ownership proof cannot authorize a project", async () => {
   const handle = createConversationalEditHandler({
-    env: {},
+    env: { NODE_ENV: "test", CUSTOMER_CHECKOUT_ORIGIN: "http://localhost" },
     sessionResolver: async () => ({ subscriber_id: "different-account" }),
     projectIdentityVerifier: () => null,
     agentRunner: async () => assert.fail("unowned project must not reach agent")
@@ -94,4 +94,27 @@ test("trim fallback remains available while paid Claude is disabled", async () =
   const result = await response.json();
   assert.equal(result.mode, "deterministic_fallback");
   assert.equal(result.project.timeline[0].start, 5);
+});
+
+test("configured public origin permits edits through a proxy URL while cross-origin edits remain blocked", async () => {
+  let agentCalls = 0;
+  const handle = createConversationalEditHandler({
+    env: { NODE_ENV: "production", CUSTOMER_CHECKOUT_ORIGIN: "https://cliponaut.com" },
+    sessionResolver: async () => ({ subscriber_id: SUBSCRIBER_ID }),
+    projectIdentityVerifier: () => ({ projectId: "server-project-test" }),
+    agentRunner: async () => { agentCalls += 1; throw new Error("Claude preflight blocked: disabled"); }
+  });
+  const project = projectWithSources(1);
+  async function request(origin) {
+    return handle(new Request("http://promptcut-mvp-production-d720.up.railway.app:8080/api/conversational-editor/edit", {
+      method: "POST", headers: { "Content-Type": "application/json", origin },
+      body: JSON.stringify({ project, prompt: "Remove the first 5 seconds of Video 1" })
+    }));
+  }
+  const response = await request("https://cliponaut.com");
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).project.timeline[0].start, 5);
+  assert.equal(agentCalls, 0, "public Claude remains disabled; the valid request uses the existing deterministic edit path");
+  assert.equal((await request("https://attacker.example")).status, 403);
+  assert.equal(agentCalls, 0, "cross-origin request never reaches the agent");
 });

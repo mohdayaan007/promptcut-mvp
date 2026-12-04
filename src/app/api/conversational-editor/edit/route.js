@@ -5,15 +5,10 @@ import { applyConversationalEdit } from "@/lib/editor-core/conversational-edit";
 import { MAX_VIDEO_COUNT } from "@/lib/media/media-config";
 import { customerSessionToken } from "@/lib/customer-auth";
 import { getCustomerSession } from "@/lib/jobs/job-store";
+import { isTrustedCustomerOrigin } from "@/lib/customer-request-origin";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 100_000;
-
-function sameOrigin(request) {
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  try { return new URL(origin).host === new URL(request.url).host; } catch { return false; }
-}
 
 function responseError(message, status = 400) { return Response.json({ error: message }, { status }); }
 
@@ -36,7 +31,7 @@ export function createConversationalEditHandler({
 } = {}) {
   return async function POST(request) {
     try {
-      if (!sameOrigin(request)) return responseError("This project request must come from the same browser origin.", 403);
+      if (!isTrustedCustomerOrigin(request, env)) return responseError("This project request must come from the configured Cliponaut origin.", 403);
       const rawBody = await request.text();
       if (Buffer.byteLength(rawBody, "utf8") > MAX_BODY_BYTES) return responseError("The current project request exceeds the 100 KB limit.", 413);
       let body;

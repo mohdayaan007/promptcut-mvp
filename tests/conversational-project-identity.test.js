@@ -26,7 +26,7 @@ test("server-signed project identities are bound to the authenticated subscriber
 }));
 
 test("project identity endpoint issues a server ID and ignores supplied project IDs", async () => withSecret(async () => {
-  const handler = createConversationalProjectIdentityHandler({ sessionResolver: async () => ({ subscriber_id: SUBSCRIBER_A }) });
+  const handler = createConversationalProjectIdentityHandler({ env: { NODE_ENV: "test", CUSTOMER_CHECKOUT_ORIGIN: "https://cliponaut.test" }, sessionResolver: async () => ({ subscriber_id: SUBSCRIBER_A }) });
   const response = await handler(new Request("https://cliponaut.test/api/conversational-editor/projects", {
     method: "POST", headers: { origin: "https://cliponaut.test", "content-type": "application/json" },
     body: JSON.stringify({ projectId: "attacker-chosen", ownerId: SUBSCRIBER_B })
@@ -47,4 +47,28 @@ test("project identity endpoint requires the existing authenticated Cliponaut se
   const response = await handler(new Request("https://cliponaut.test/api/conversational-editor/projects", { method: "POST" }));
   assert.equal(response.status, 401);
   assert.equal(issued, false);
+});
+
+test("project identity accepts the configured public origin behind a Railway proxy host", async () => withSecret(async () => {
+  const handler = createConversationalProjectIdentityHandler({
+    env: { NODE_ENV: "production", CUSTOMER_CHECKOUT_ORIGIN: "https://cliponaut.com" },
+    sessionResolver: async () => ({ subscriber_id: SUBSCRIBER_A })
+  });
+  const response = await handler(new Request("http://promptcut-mvp-production-d720.up.railway.app:8080/api/conversational-editor/projects", {
+    method: "POST", headers: { origin: "https://cliponaut.com" }
+  }));
+  assert.equal(response.status, 200);
+}));
+
+test("proxy-host project creation still requires authentication and rejects other origins", async () => {
+  let sessionCalls = 0;
+  const env = { NODE_ENV: "production", CUSTOMER_CHECKOUT_ORIGIN: "https://cliponaut.com" };
+  const unauthenticated = createConversationalProjectIdentityHandler({ env, sessionResolver: async () => { sessionCalls += 1; return null; } });
+  const request = (origin) => new Request("http://promptcut-mvp-production-d720.up.railway.app:8080/api/conversational-editor/projects", {
+    method: "POST", headers: { origin, "x-forwarded-host": "cliponaut.com", "x-forwarded-proto": "https" }
+  });
+  assert.equal((await unauthenticated(request("https://cliponaut.com"))).status, 401);
+  const crossOrigin = createConversationalProjectIdentityHandler({ env, sessionResolver: async () => { sessionCalls += 1; return { subscriber_id: SUBSCRIBER_A }; } });
+  assert.equal((await crossOrigin(request("https://attacker.example"))).status, 403);
+  assert.equal(sessionCalls, 1, "cross-origin requests are rejected before account lookup");
 });
