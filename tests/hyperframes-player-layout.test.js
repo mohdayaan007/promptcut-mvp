@@ -1,15 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { generateHyperframesHtml } from "@hyperframes/core/generators";
 import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions } from "../src/lib/hyperframes/player-layout.js";
 
 test("composition dimensions preserve the actual canvas aspect ratio", () => {
   assert.deepEqual(canvasDimensionsFromCompositionHtml('<main data-width="720" data-height="1280"></main>'), { width: 720, height: 1280 });
+  assert.deepEqual(canvasDimensionsFromCompositionHtml('<html data-resolution="landscape"></html>'), { width: 1920, height: 1080 });
+  assert.deepEqual(canvasDimensionsFromCompositionHtml('<html data-resolution="portrait"></html>'), { width: 1080, height: 1920 });
+  assert.deepEqual(canvasDimensionsFromCompositionHtml('<html data-resolution="square"></html>'), { width: 1080, height: 1080 });
   assert.deepEqual(canvasDimensionsFromCompositionHtml("<main></main>"), { width: 1080, height: 1920 });
+});
+
+test("HyperFrames resolution metadata keeps the player canvas aligned with its generated composition", () => {
+  for (const [resolution, expected] of Object.entries({
+    landscape: { width: 1920, height: 1080 },
+    portrait: { width: 1080, height: 1920 },
+    square: { width: 1080, height: 1080 }
+  })) {
+    const html = generateHyperframesHtml([], 1, { resolution, includeStyles: true, includeScripts: false });
+    assert.deepEqual(canvasDimensionsFromCompositionHtml(html), expected, `${resolution} composition`);
+  }
 });
 
 test("reasserting HyperFrames dimensions updates both player attributes and its intrinsic aspect ratio", () => {
   const attributes = new Map([["width", "1080"], ["height", "1920"]]);
   const player = {
+    parentElement: { style: { setProperty(name, value) { this[name] = value; } } },
     style: {
       aspectRatio: "1080 / 1920",
       setProperty(name, value) { this[name] = value; }
@@ -24,6 +40,8 @@ test("reasserting HyperFrames dimensions updates both player attributes and its 
   assert.equal(attributes.get("height"), "1080");
   assert.equal(player.style.aspectRatio, "1920 / 1080");
   assert.equal(player.style["--hyperframes-canvas-ratio"], String(1920 / 1080));
+  assert.equal(player.parentElement.style["--editor-aspect"], "1920 / 1080");
+  assert.equal(player.parentElement.style["--editor-aspect-ratio"], String(1920 / 1080));
 });
 
 test("invalid player canvas dimensions are rejected", () => {

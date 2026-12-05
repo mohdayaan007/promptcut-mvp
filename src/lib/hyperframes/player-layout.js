@@ -1,4 +1,9 @@
 const MAX_CANVAS_DIMENSION = 8_192;
+const CANVAS_DIMENSIONS_BY_RESOLUTION = Object.freeze({
+  landscape: { width: 1920, height: 1080 },
+  portrait: { width: 1080, height: 1920 },
+  square: { width: 1080, height: 1080 }
+});
 
 function readDimension(html, name) {
   const match = String(html || "").match(new RegExp(`\\b${name}=["'](\\d+)["']`, "i"));
@@ -14,6 +19,8 @@ export function canvasDimensionsFromCompositionHtml(html, fallback = { width: 10
   const width = readDimension(html, "data-width");
   const height = readDimension(html, "data-height");
   if (width && height) return { width, height };
+  const resolution = String(html || "").match(/\bdata-resolution=["'](landscape|portrait|square)["']/i)?.[1]?.toLowerCase();
+  if (resolution && CANVAS_DIMENSIONS_BY_RESOLUTION[resolution]) return CANVAS_DIMENSIONS_BY_RESOLUTION[resolution];
   return fallback;
 }
 
@@ -33,5 +40,10 @@ export function reassertPlayerCanvasDimensions(player, { width, height }) {
   if (player.style) {
     player.style.aspectRatio = `${width} / ${height}`;
     player.style.setProperty?.("--hyperframes-canvas-ratio", String(width / height));
+  }
+  const playerWrap = player.parentElement;
+  if (playerWrap?.style) {
+    playerWrap.style.setProperty?.("--editor-aspect", `${width} / ${height}`);
+    playerWrap.style.setProperty?.("--editor-aspect-ratio", String(width / height));
   }
 }
