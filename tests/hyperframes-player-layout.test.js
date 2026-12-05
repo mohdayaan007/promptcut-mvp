@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateHyperframesHtml } from "@hyperframes/core/generators";
-import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions } from "../src/lib/hyperframes/player-layout.js";
+import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions, withCompositionCanvasDimensions } from "../src/lib/hyperframes/player-layout.js";
 
 test("composition dimensions preserve the actual canvas aspect ratio", () => {
   assert.deepEqual(canvasDimensionsFromCompositionHtml('<main data-width="720" data-height="1280"></main>'), { width: 720, height: 1280 });
@@ -20,6 +20,20 @@ test("HyperFrames resolution metadata keeps the player canvas aligned with its g
     const html = generateHyperframesHtml([], 1, { resolution, includeStyles: true, includeScripts: false });
     assert.deepEqual(canvasDimensionsFromCompositionHtml(html), expected, `${resolution} composition`);
   }
+});
+
+test("srcdoc composition root exposes dimensions that HyperFrames Player probes", () => {
+  const generated = generateHyperframesHtml([], 1, { resolution: "portrait", includeStyles: true, includeScripts: false });
+  assert.match(generated, /<html data-composition-id=/);
+  assert.doesNotMatch(generated, /<html[^>]+data-width=/);
+
+  const enriched = withCompositionCanvasDimensions(generated, canvasDimensionsFromCompositionHtml(generated));
+  assert.match(enriched, /<html[^>]+data-width="1080"[^>]+data-height="1920"/);
+  assert.deepEqual(canvasDimensionsFromCompositionHtml(enriched), { width: 1080, height: 1920 });
+  assert.equal(withCompositionCanvasDimensions(enriched, { width: 720, height: 1280 }).match(/data-width=/g)?.length, 1);
+  assert.match(withCompositionCanvasDimensions(enriched, { width: 720, height: 1280 }), /data-width="720" data-height="1280"/);
+  assert.throws(() => withCompositionCanvasDimensions("<body></body>", { width: 1080, height: 1920 }), /root is missing/);
+  assert.throws(() => withCompositionCanvasDimensions(generated, { width: 9_000, height: 1_920 }), /dimensions are invalid/);
 });
 
 test("reasserting HyperFrames dimensions updates both player attributes and its intrinsic aspect ratio", () => {

@@ -281,7 +281,7 @@ body {
 }
 
 .conversational-player-wrap {
-  width: 100%;
+  width: min(100%, max(1px, calc((100svh - 150px) * var(--editor-aspect-ratio, 0.5625))));
   max-height: calc(100svh - 150px);
   aspect-ratio: var(--editor-aspect, 9 / 16);
   margin: 0 auto;
@@ -653,7 +653,7 @@ body {
   }
 
   .conversational-player-wrap {
-    width: min(100%, 560px);
+    width: min(100%, 560px, max(1px, calc(70svh * var(--editor-aspect-ratio, 0.5625))));
     max-height: 70svh;
   }
 }
@@ -704,7 +704,9 @@ body {
 
   .conversational-timeline li { min-height: 102px; }
 
-  .conversational-player-wrap { width: 100%; }
+  .conversational-player-wrap {
+    width: min(100%, max(1px, calc(70svh * var(--editor-aspect-ratio, 0.5625))));
+  }
   .conversational-conversation-card { min-height: 56svh; }
   .conversational-new-project-button { padding-inline: 12px; }
 }

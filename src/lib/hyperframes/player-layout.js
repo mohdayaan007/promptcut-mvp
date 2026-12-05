@@ -11,6 +11,14 @@ function readDimension(html, name) {
   return Number.isInteger(value) && value > 0 && value <= MAX_CANVAS_DIMENSION ? value : null;
 }
 
+function withRootDimensionAttribute(openingTag, name, value) {
+  const attribute = new RegExp(`\\s${name}\\s*=\\s*["'][^"']*["']`, "i");
+  const normalized = ` ${name}="${value}"`;
+  return attribute.test(openingTag)
+    ? openingTag.replace(attribute, normalized)
+    : openingTag.replace(/>$/, `${normalized}>`);
+}
+
 /**
  * Read only the trusted numeric canvas contract emitted by the server/Core.
  * This deliberately does not parse or execute composition markup.
@@ -22,6 +30,25 @@ export function canvasDimensionsFromCompositionHtml(html, fallback = { width: 10
   const resolution = String(html || "").match(/\bdata-resolution=["'](landscape|portrait|square)["']/i)?.[1]?.toLowerCase();
   if (resolution && CANVAS_DIMENSIONS_BY_RESOLUTION[resolution]) return CANVAS_DIMENSIONS_BY_RESOLUTION[resolution];
   return fallback;
+}
+
+/**
+ * The HyperFrames Player probes composition dimensions from the document root
+ * when loading srcdoc. Core's generated HTML currently exposes only
+ * data-resolution, so add the already-validated canvas dimensions where the
+ * player expects them before the iframe loads.
+ */
+export function withCompositionCanvasDimensions(html, { width, height }) {
+  if (typeof html !== "string") throw new Error("HyperFrames composition HTML is invalid.");
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || width > MAX_CANVAS_DIMENSION || height > MAX_CANVAS_DIMENSION) {
+    throw new Error("HyperFrames canvas dimensions are invalid.");
+  }
+  if (!/<html\b[^>]*>/i.test(html)) throw new Error("HyperFrames composition root is missing.");
+  return html.replace(/<html\b[^>]*>/i, (openingTag) => withRootDimensionAttribute(
+    withRootDimensionAttribute(openingTag, "data-width", width),
+    "data-height",
+    height
+  ));
 }
 
 /**

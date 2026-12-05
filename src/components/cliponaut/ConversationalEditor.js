@@ -7,7 +7,7 @@ import { validateEditPlan } from "@/lib/editor-core/plan-validator";
 import { browserVideoPreflightError } from "@/lib/client/media-preflight";
 import { clearConversationalProjects, loadConversationalProject, removeConversationalProjectSources, saveConversationalProject, saveConversationalProjectWithMedia, saveNewConversationalProject } from "@/lib/client/conversational-project-store";
 import { selectAdditionalVideoFiles, validateLocalVideoProject, videoFileIdentity } from "@/lib/client/video-selection";
-import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions } from "@/lib/hyperframes/player-layout";
+import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions, withCompositionCanvasDimensions } from "@/lib/hyperframes/player-layout";
 import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
 import { bundledFontFaceCss, CURATED_EDITOR_FONT_IDS, injectBundledFontFaces } from "@/lib/typography/font-preview";
 import { normalizeConversationalProjectIdentity } from "@/lib/client/conversational-project-identity";
@@ -249,8 +249,9 @@ export function ConversationalEditor() {
       const firstSource = project.sources[0];
       const aspect = firstSource.width / firstSource.height;
       const resolution = aspect > 1.15 ? "landscape" : aspect < 0.87 ? "portrait" : "square";
-      const html = injectBundledFontFaces(composer(elements, cursor, { compositionId: `conversation-${project.id}-${project.revision}`, resolution, includeStyles: true, includeScripts: true, styles: customStyles }), [...new Set(titles.flatMap((title) => [title.font, ...(title.runs || []).map((run) => run.font)].filter(Boolean)))]);
-      const dimensions = canvasDimensionsFromCompositionHtml(html);
+      const generatedHtml = injectBundledFontFaces(composer(elements, cursor, { compositionId: `conversation-${project.id}-${project.revision}`, resolution, includeStyles: true, includeScripts: true, styles: customStyles }), [...new Set(titles.flatMap((title) => [title.font, ...(title.runs || []).map((run) => run.font)].filter(Boolean)))]);
+      const dimensions = canvasDimensionsFromCompositionHtml(generatedHtml);
+      const html = withCompositionCanvasDimensions(generatedHtml, dimensions);
       reassertPlayerCanvasDimensions(player, dimensions);
       player.removeAttribute("controls");
       setSelectedTitleLayerId((current) => project.selectedTextLayerId && titles.some((title) => title.layerId === project.selectedTextLayerId)
