@@ -141,6 +141,7 @@ export function ConversationalEditor() {
   const [previewTime, setPreviewTime] = useState(0);
   const [previewDuration, setPreviewDuration] = useState(0);
   const [previewPaused, setPreviewPaused] = useState(true);
+  const [previewFullscreen, setPreviewFullscreen] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [signInRequired, setSignInRequired] = useState(false);
@@ -148,7 +149,7 @@ export function ConversationalEditor() {
   const [instruction, setInstruction] = useState("");
   const [selectedTitleLayerId, setSelectedTitleLayerId] = useState(null);
   const playerRef = useRef(null);
-  const previewWrapRef = useRef(null);
+  const previewCardRef = useRef(null);
   const fileInputRef = useRef(null);
   const draggedClipRef = useRef(null);
   const seekWasPlayingRef = useRef(null);
@@ -274,6 +275,20 @@ export function ConversationalEditor() {
     sync();
     return () => events.forEach((name) => player.removeEventListener(name, sync));
   }, [project?.id]);
+
+  useEffect(() => {
+    const syncFullscreenState = () => {
+      const activeElement = document.fullscreenElement || document.webkitFullscreenElement || null;
+      setPreviewFullscreen(activeElement === previewCardRef.current);
+    };
+    document.addEventListener("fullscreenchange", syncFullscreenState);
+    document.addEventListener("webkitfullscreenchange", syncFullscreenState);
+    syncFullscreenState();
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreenState);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreenState);
+    };
+  }, []);
 
   const uploadFiles = async (event) => {
     const selected = [...(event.target.files || [])];
@@ -639,6 +654,25 @@ export function ConversationalEditor() {
     finally { setBusy(false); }
   };
 
+  const togglePreviewFullscreen = async () => {
+    const preview = previewCardRef.current;
+    if (!preview) return;
+    const activeElement = document.fullscreenElement || document.webkitFullscreenElement || null;
+    try {
+      if (activeElement === preview) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (!exit) throw new Error("Fullscreen exit is unavailable.");
+        await exit.call(document);
+        return;
+      }
+      const request = preview.requestFullscreen || preview.webkitRequestFullscreen;
+      if (!request) throw new Error("Fullscreen is unavailable in this browser window.");
+      await request.call(preview);
+    } catch {
+      setError("Fullscreen is unavailable in this browser window.");
+    }
+  };
+
   const totalDuration = project?.timeline.reduce((sum, clip) => sum + clip.end - clip.start, 0) || 0;
 
   return (
@@ -760,12 +794,21 @@ export function ConversationalEditor() {
             </section>
           </div>
 
-          <section className="conversational-card conversational-preview-card" aria-label="Updated project preview">
+          <section ref={previewCardRef} className="conversational-card conversational-preview-card" aria-label="Updated project preview">
             <div className="conversational-card-heading">
               <div><p className="cliponaut-panel-kicker">Live project</p><h2>Preview</h2></div>
-              <div className="conversational-preview-meta"><span className="conversational-duration">{durationLabel(totalDuration)}</span><button type="button" className="conversational-fullscreen-button" onClick={async () => { const wrap = previewWrapRef.current; if (!wrap) return; try { if (document.fullscreenElement) await document.exitFullscreen(); else await wrap.requestFullscreen(); } catch { setError("Fullscreen is unavailable in this browser window."); } }}>Fullscreen</button></div>
+              <div className="conversational-preview-meta">
+                <span className="conversational-duration">{durationLabel(totalDuration)}</span>
+                <button type="button" className="conversational-fullscreen-button" onClick={togglePreviewFullscreen} aria-label={previewFullscreen ? "Exit fullscreen preview" : "Enter fullscreen preview"} aria-pressed={previewFullscreen} title={previewFullscreen ? "Exit fullscreen" : "Enter fullscreen"}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    {previewFullscreen
+                      ? <path d="M8 3v5H3m13-5v5h5M3 16h5v5m13-5h-5v5" />
+                      : <path d="M3 8V3h5m8 0h5v5M21 16v5h-5M8 21H3v-5" />}
+                  </svg>
+                </button>
+              </div>
             </div>
-              <div ref={previewWrapRef} className="conversational-player-wrap" style={{ "--editor-aspect": `${project.sources[0].width} / ${project.sources[0].height}` }}>
+              <div className="conversational-player-wrap" style={{ "--editor-aspect": `${project.sources[0].width} / ${project.sources[0].height}`, "--editor-aspect-ratio": String(project.sources[0].width / project.sources[0].height) }}>
               <hyperframes-player ref={playerRef} width="1080" height="1920" aria-label="Playable edited video preview" />
             </div>
               <div className="conversational-playback-controls" aria-label="Preview playback controls">

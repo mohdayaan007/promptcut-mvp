@@ -30,4 +30,8 @@ export function reassertPlayerCanvasDimensions(player, { width, height }) {
   player.removeAttribute("height");
   player.setAttribute("width", String(width));
   player.setAttribute("height", String(height));
+  if (player.style) {
+    player.style.aspectRatio = `${width} / ${height}`;
+    player.style.setProperty?.("--hyperframes-canvas-ratio", String(width / height));
+  }
 }

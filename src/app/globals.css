@@ -213,6 +213,25 @@ body {
 .conversational-undo-button:disabled,
 .conversational-fullscreen-button:disabled { cursor: not-allowed; opacity: 0.5; }
 
+.conversational-fullscreen-button {
+  display: grid;
+  width: 38px;
+  min-width: 38px;
+  height: 38px;
+  padding: 0;
+  place-items: center;
+}
+
+.conversational-fullscreen-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
 .conversational-preview-meta { display: flex; align-items: center; gap: 8px; }
 
 .conversational-source-list li {
@@ -271,21 +290,109 @@ body {
   background: #111;
 }
 
-.conversational-player-wrap:fullscreen {
-  display: grid;
-  width: 100vw;
-  height: 100vh;
-  max-height: none;
-  aspect-ratio: auto;
-  place-items: center;
-  padding: 16px;
-  background: #050505;
-}
-
 .conversational-player-wrap hyperframes-player {
   display: block;
   width: 100%;
   height: 100%;
+  aspect-ratio: var(--editor-aspect, 9 / 16);
+}
+
+.conversational-preview-card:fullscreen,
+.conversational-preview-card:-webkit-full-screen {
+  position: fixed;
+  z-index: 2147483647;
+  inset: 0;
+  display: block;
+  box-sizing: border-box;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: #050505;
+  box-shadow: none;
+  color: #fff;
+}
+
+.conversational-preview-card:fullscreen::backdrop,
+.conversational-preview-card:-webkit-full-screen::backdrop {
+  background: #050505;
+}
+
+.conversational-preview-card:fullscreen .conversational-card-heading,
+.conversational-preview-card:-webkit-full-screen .conversational-card-heading {
+  position: absolute;
+  z-index: 2;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  left: max(12px, env(safe-area-inset-left));
+  margin: 0;
+  color: #fff;
+  pointer-events: none;
+}
+
+.conversational-preview-card:fullscreen .conversational-card-heading > *,
+.conversational-preview-card:-webkit-full-screen .conversational-card-heading > * {
+  pointer-events: auto;
+}
+
+.conversational-preview-card:fullscreen .conversational-card-heading h2,
+.conversational-preview-card:fullscreen .conversational-card-heading .cliponaut-panel-kicker,
+.conversational-preview-card:fullscreen .conversational-duration,
+.conversational-preview-card:-webkit-full-screen .conversational-card-heading h2,
+.conversational-preview-card:-webkit-full-screen .conversational-card-heading .cliponaut-panel-kicker,
+.conversational-preview-card:-webkit-full-screen .conversational-duration {
+  color: #fff;
+}
+
+.conversational-preview-card:fullscreen .conversational-player-wrap,
+.conversational-preview-card:-webkit-full-screen .conversational-player-wrap {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  place-items: center;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: #050505;
+}
+
+.conversational-preview-card:fullscreen .conversational-player-wrap hyperframes-player,
+.conversational-preview-card:-webkit-full-screen .conversational-player-wrap hyperframes-player {
+  width: min(calc(100vw - 24px), calc((100vh - 132px) * var(--hyperframes-canvas-ratio, var(--editor-aspect-ratio, 0.5625))));
+  width: min(calc(100vw - 24px), calc((100dvh - 132px) * var(--hyperframes-canvas-ratio, var(--editor-aspect-ratio, 0.5625))));
+  height: auto;
+  max-height: calc(100vh - 132px);
+  max-height: calc(100dvh - 132px);
+  aspect-ratio: var(--editor-aspect, 9 / 16);
+}
+
+.conversational-preview-card:fullscreen .conversational-playback-controls,
+.conversational-preview-card:-webkit-full-screen .conversational-playback-controls {
+  position: absolute;
+  z-index: 2;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: max(12px, env(safe-area-inset-left));
+  margin: 0;
+  color: #fff;
+}
+
+.conversational-preview-card:fullscreen .conversational-playback-time,
+.conversational-preview-card:-webkit-full-screen .conversational-playback-time {
+  color: #fff;
+}
+
+.conversational-preview-card:fullscreen .conversational-footnote,
+.conversational-preview-card:-webkit-full-screen .conversational-footnote {
+  display: none;
 }
 
 .conversational-playback-controls {
