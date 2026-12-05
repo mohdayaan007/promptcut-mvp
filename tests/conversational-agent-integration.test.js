@@ -1,18 +1,14 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import test from "node:test";
+import { randomUUID } from "node:crypto";
 import { createConversationalEditHandler } from "../src/app/api/conversational-editor/edit/route.js";
 import { runClaudeProjectEditingAgent } from "../src/lib/editor-core/claude-editing-agent.js";
 import { createConversationalProjectTools } from "../src/lib/editor-core/conversational-agent-tools.js";
-import { createClaudeSessionBudgetLedger } from "../src/lib/editor-core/claude-session-budget.js";
 
 const secret = "simulated-server-only-secret";
-const budgetDirectory = mkdtempSync(path.join(tmpdir(), "cliponaut-conversational-agent-budget-"));
-after(() => rmSync(budgetDirectory, { recursive: true, force: true }));
-const env = { ANTHROPIC_API_KEY: secret, CLAUDE_MODEL: "claude-sonnet-5-5", CLIPONAUT_CLAUDE_MAX_USD: "1.22", CLIPONAUT_CLAUDE_SPEND_APPROVED: "true", CLIPONAUT_CLAUDE_BUDGET_LEDGER_DIR: budgetDirectory, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" };
-const TEST_SUBSCRIBER_ID = "subscriber-test-1";
+const env = { NODE_ENV: "test", CUSTOMER_CHECKOUT_ORIGIN: "http://localhost", ANTHROPIC_API_KEY: secret, CLAUDE_MODEL: "claude-sonnet-5-5", CLAUDE_INPUT_USD_PER_MILLION: "2", CLAUDE_OUTPUT_USD_PER_MILLION: "10", CLAUDE_CACHE_READ_USD_PER_MILLION: "2", CLAUDE_CACHE_CREATION_USD_PER_MILLION: "4", CLIPONAUT_CLAUDE_MAX_USD: "1", CLIPONAUT_CLAUDE_SPEND_APPROVED: "true", CLIPONAUT_CLAUDE_FOUNDER_TEST_ENABLED: "true", CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID: "11111111-1111-4111-8111-111111111111", CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" };
+const TEST_SUBSCRIBER_ID = env.CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID;
+const SERVER_PROJECT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 let nextProjectId = 1;
 const commands = [
   { prompt: "rmv frst 5 secs frm vid 1", operations: [{ type: "trim_start", sourceId: "source-1", seconds: 5 }] },
@@ -25,11 +21,51 @@ function makeProject(id = `project-five-videos-${nextProjectId++}`) {
   const names = ["Video 1.mp4", "Video 2.mp4", "Video 3.mp4", "Lotion Texture Clip.mp4", "Product Hero Shot.mp4"];
   const sources = names.map((name, index) => ({ sourceId: `source-${index + 1}`, clipId: `clip-${index + 1}`, ordinal: index + 1, name, duration: 8, width: 320, height: 240, hasAudio: true, size: 1024 }));
   const timeline = sources.map((source) => ({ clipId: source.clipId, sourceId: source.sourceId, start: 0, end: source.duration }));
-  return { id, serverIdentity: { projectId: "server-project-test", token: "signed-project-token" }, revision: 1, sources, timeline, plan: { version: "2", operations: [{ type: "sequence", clips: timeline.map(({ sourceId, start, end }) => ({ sourceId, start, end })) }] }, messages: [{ id: "welcome", role: "assistant", text: "Ready." }] };
+  return { id, serverIdentity: { projectId: SERVER_PROJECT_ID, token: "signed-project-token" }, revision: 1, sources, timeline, plan: { version: "2", operations: [{ type: "sequence", clips: timeline.map(({ sourceId, start, end }) => ({ sourceId, start, end })) }] }, messages: [{ id: "welcome", role: "assistant", text: "Ready." }] };
 }
 
 function providerResponse(content, stop_reason, usage = {}) {
   return { ok: true, async json() { return { content, stop_reason, usage: { input_tokens: 120, output_tokens: 25, ...usage } }; } };
+}
+
+function createMemorySpendingLedger() {
+  const accounts = new Map();
+  const reservations = new Map();
+  return {
+    accounts,
+    reservations,
+    async reserve({ ownerSubscriberId, serverProjectId, runId, model, reserveMicros }) {
+      const pending = [...reservations.values()].filter((entry) => entry.owner === ownerSubscriberId && ["reserved", "held"].includes(entry.state)).reduce((sum, entry) => sum + entry.reservedMicros, 0);
+      const account = accounts.get(ownerSubscriberId) || { spentMicros: 0, usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } };
+      if (account.spentMicros + pending + reserveMicros > 1_000_000) throw Object.assign(new Error("ceiling"), { name: "ClaudeSpendingLedgerError" });
+      accounts.set(ownerSubscriberId, account);
+      const reservationId = randomUUID();
+      reservations.set(reservationId, { reservationId, owner: ownerSubscriberId, serverProjectId, runId, model, reservedMicros: reserveMicros, state: "reserved", successfulEditOperations: [] });
+      return { reservationId };
+    },
+    async settle({ ownerSubscriberId, reservationId, actualMicros, usage }) {
+      const reservation = reservations.get(reservationId);
+      assert.equal(reservation?.owner, ownerSubscriberId);
+      assert.equal(reservation?.state, "reserved");
+      reservation.state = "settled";
+      reservation.actualMicros = actualMicros;
+      Object.assign(reservation, usage);
+      const account = accounts.get(ownerSubscriberId);
+      account.spentMicros += actualMicros;
+      for (const key of Object.keys(account.usage)) account.usage[key] += usage[key];
+      const pending = [...reservations.values()].filter((entry) => entry.owner === ownerSubscriberId && ["reserved", "held"].includes(entry.state)).reduce((sum, entry) => sum + entry.reservedMicros, 0);
+      return { withinCeiling: account.spentMicros + pending <= 1_000_000 };
+    },
+    async hold({ ownerSubscriberId, reservationId, failureCode }) {
+      const reservation = reservations.get(reservationId);
+      if (reservation?.owner === ownerSubscriberId && reservation.state === "reserved") Object.assign(reservation, { state: "held", failureCode });
+    },
+    async recordRunResult({ ownerSubscriberId, runId, serverProjectId, operations }) {
+      const matches = [...reservations.values()].filter((entry) => entry.owner === ownerSubscriberId && entry.runId === runId && entry.serverProjectId === serverProjectId);
+      if (!matches.length) throw new Error("private run audit missing");
+      matches.forEach((entry) => { entry.successfulEditOperations = [...operations]; });
+    }
+  };
 }
 
 function simulatedFetch() {
@@ -50,12 +86,13 @@ function simulatedFetch() {
   return { fetchImpl, captured };
 }
 
-function makeHandler(fetchImpl, captured) {
+function makeHandler(fetchImpl, captured, spendingLedger = createMemorySpendingLedger()) {
   return createConversationalEditHandler({
     env,
     sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
-    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: "server-project-test" } : null,
-    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, fetchImpl })
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    spendingLedger,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, fetchImpl, spendingLedger })
   });
 }
 
@@ -67,13 +104,17 @@ async function submit(handler, project, prompt) {
 
 test("simulated Claude edits the current five-source project across trim, reorder, undo and filename follow-up", async () => {
   const { fetchImpl, captured } = simulatedFetch();
-  const handler = makeHandler(fetchImpl, captured);
+  const ledger = createMemorySpendingLedger();
+  const handler = makeHandler(fetchImpl, captured, ledger);
   let project = makeProject();
   for (const { prompt } of commands) {
     const response = await submit(handler, project, prompt);
     assert.equal(response.status, 200, await response.clone().text());
     const edit = await response.json();
     assert.equal(edit.mode, "claude_agent");
+    assert.equal(edit.edited, true);
+    assert.equal("usage" in edit, false, "provider token usage stays server-side");
+    assert.equal("model" in edit, false, "provider metadata stays server-side");
     assert.match(edit.confirmation, /(?:Removed|Moved|Undid)/);
     assert.equal(JSON.stringify(edit).includes(secret), false, "server key must not be returned to the browser");
     project = { ...edit.project, revision: project.revision + 1, messages: [...project.messages, { id: `u-${project.revision}`, role: "user", text: prompt }, { id: `a-${project.revision}`, role: "assistant", text: edit.confirmation }] };
@@ -83,12 +124,13 @@ test("simulated Claude edits the current five-source project across trim, reorde
   assert.equal(project.editHistory.length, 1, "undo removes only the move it reversed");
   assert.equal(project.editHistory[0].beforeOrder[0], "source-1");
   assert.ok(captured.length >= 8, "each operation request and provider completion were simulated");
-  const spending = await createClaudeSessionBudgetLedger({ directory: budgetDirectory }).snapshot(project.id, 1.22);
-  assert.equal(spending.requestCount, captured.length);
+  const spending = ledger.accounts.get(TEST_SUBSCRIBER_ID);
+  assert.equal([...ledger.reservations.values()].length, captured.length);
   assert.equal(spending.usage.inputTokens, captured.length * 120);
   assert.equal(spending.usage.outputTokens, captured.length * 25);
   assert.equal(spending.spentMicros, captured.length * 490);
-  assert.equal(spending.reservedMicros || Object.values(spending.reservations).reduce((sum, item) => sum + item.reservedMicros, 0), 0);
+  assert.equal([...ledger.reservations.values()].filter((entry) => entry.state === "reserved" || entry.state === "held").length, 0);
+  assert.ok([...ledger.reservations.values()].some((entry) => entry.successfulEditOperations.includes("trim_start")));
   const firstContext = captured[0].body.messages.at(-1).content;
   assert.match(firstContext, /Lotion Texture Clip\.mp4/);
   assert.match(firstContext, /Product Hero Shot\.mp4/);
@@ -99,6 +141,7 @@ test("simulated Claude edits the current five-source project across trim, reorde
   assert.ok(contextualRequest);
   assert.ok(contextualRequest.body.messages.some((message) => message.role === "user" && message.content === commands[1].prompt), "previous user turn is part of contextual history");
   assert.equal(captured.every(({ body }) => body.tools[0].name === "apply_project_edits"), true);
+  assert.equal(captured.every(({ body }) => body.max_tokens === 1200), true);
 });
 
 test("one simulated tool call applies multiple operations against the current state", async () => {
@@ -119,8 +162,10 @@ test("one simulated tool call applies multiple operations against the current st
 test("unsupported simulated tool calls do not produce a successful edit response", async () => {
   const fetchImpl = async () => providerResponse([{ type: "tool_use", id: "bad", name: "delete_source_files", input: {} }], "tool_use");
   const response = await submit(makeHandler(fetchImpl, []), makeProject(), "Delete the original file.");
-  assert.equal(response.status, 422);
-  assert.equal((await response.json()).error, "No supported edit was executed. The saved project is unchanged.");
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.edited, false);
+  assert.match(result.confirmation, /project is unchanged/);
 });
 
 test("a rejected edit cannot be reported as successful even if the simulated model claims it completed", async () => {
@@ -132,8 +177,12 @@ test("a rejected edit cannot be reported as successful even if the simulated mod
       : providerResponse([{ type: "text", text: "Done, I moved it." }], "end_turn");
   };
   const response = await submit(makeHandler(fetchImpl, []), makeProject(), "Move Video 3 before Video 2.");
-  assert.equal(response.status, 422);
-  assert.equal((await response.json()).error, "No supported edit was executed. The saved project is unchanged.");
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.edited, false);
+  assert.equal(result.project.timeline[0].start, 0);
+  assert.doesNotMatch(result.confirmation, /Done, I moved it/);
+  assert.match(result.confirmation, /project is unchanged/);
 });
 
 test("a failed multi-operation tool call rolls back earlier operations atomically", async () => {
@@ -151,26 +200,49 @@ test("Claude project preflight blocks paid provider activity without explicit ap
   const project = makeProject();
   const tools = (await import("../src/lib/editor-core/conversational-agent-tools.js")).createConversationalProjectTools(project);
   const context = (await import("../src/lib/editor-core/conversational-agent-tools.js")).conversationalAgentContext(project);
-  await assert.rejects(runClaudeProjectEditingAgent({ prompt: "trim", context, tools, env: { ...env, CLIPONAUT_CLAUDE_SPEND_APPROVED: "false" }, fetchImpl }), /explicit founder spending approval/);
-  await assert.rejects(runClaudeProjectEditingAgent({ prompt: "trim", context, tools, env: { ...env, CLIPONAUT_CLAUDE_MAX_USD: "0.001" }, fetchImpl }), /session spending ceiling would be exceeded/);
+  const agentOptions = { ownerSubscriberId: TEST_SUBSCRIBER_ID, serverProjectId: SERVER_PROJECT_ID, spendingLedger: createMemorySpendingLedger() };
+  await assert.rejects(runClaudeProjectEditingAgent({ ...agentOptions, prompt: "trim", context, tools, env: { ...env, CLIPONAUT_CLAUDE_SPEND_APPROVED: "false" }, fetchImpl }), /founder-only testing is disabled/);
+  await assert.rejects(runClaudeProjectEditingAgent({ ...agentOptions, prompt: "trim", context, tools, env: { ...env, CLIPONAUT_CLAUDE_MAX_USD: "0.001" }, fetchImpl }), /ceiling must be exactly \$1/);
+  await assert.rejects(runClaudeProjectEditingAgent({ ...agentOptions, prompt: "trim", context, tools, env: { ...env, CLAUDE_CACHE_CREATION_USD_PER_MILLION: undefined }, fetchImpl }), /explicitly configure/);
   assert.equal(captured.length, 0, "no simulated provider transport was reached before preflight passed");
 });
 
 test("session budget exhaustion rejects through the route without deterministic fallback or success", async () => {
   const { captured } = simulatedFetch();
-  const tinyBudgetEnv = { ...env, CLIPONAUT_CLAUDE_MAX_USD: "0.001" };
-  const handler = createConversationalEditHandler({ env: tinyBudgetEnv, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: "server-project-test" } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env: tinyBudgetEnv, fetchImpl: async (...args) => { captured.push(args); return simulatedFetch().fetchImpl(...args); } }) });
+  const budget = createMemorySpendingLedger();
+  budget.accounts.set(TEST_SUBSCRIBER_ID, { spentMicros: 999_999, usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } });
+  const handler = createConversationalEditHandler({ env, spendingLedger: budget, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: budget, fetchImpl: async (...args) => { captured.push(args); return simulatedFetch().fetchImpl(...args); } }) });
   const project = makeProject();
   const response = await submit(handler, project, commands[0].prompt);
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /session spending ceiling would be exceeded/);
+  assert.match((await response.json()).error, /could not complete/);
   assert.equal(captured.length, 0, "budget rejection occurs before the provider transport");
 });
 
+test("provider transport failures hold the reservation and never return a model success claim", async () => {
+  const budget = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({
+    env,
+    spendingLedger: budget,
+    sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: budget, fetchImpl: async () => { throw new Error("simulated network failure"); } })
+  });
+  const response = await submit(handler, makeProject(), "Move Video 3 before Video 2.");
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal("project" in body, false);
+  assert.doesNotMatch(body.error, /Moved Video/);
+  assert.equal(budget.reservations.size, 1);
+  assert.equal([...budget.reservations.values()][0].state, "held");
+});
+
 test("four consecutive browser instructions remain under one cumulative ceiling with worst-case simulated usage", async () => {
-  const cappedEnv = { ...env, CLIPONAUT_CLAUDE_MAX_USD: "0.1" };
+  const cappedEnv = env;
   const project = makeProject();
   const captured = [];
+  const budget = createMemorySpendingLedger();
+  budget.accounts.set(TEST_SUBSCRIBER_ID, { spentMicros: 800_000, usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } });
   const fetchImpl = async (url, options) => {
     const body = JSON.parse(options.body);
     captured.push({ body, url });
@@ -183,11 +255,12 @@ test("four consecutive browser instructions remain under one cumulative ceiling 
         ? [{ type: "tool_use", id: `budget-call-${captured.length}`, name: "apply_project_edits", input: { operations: command.operations } }]
         : [{ type: "text", text: "No supported edit." }];
     return providerResponse(content, hasResult || !command ? "end_turn" : "tool_use", {
-      input_tokens: Buffer.byteLength(options.body, "utf8"),
+      input_tokens: 0,
+      cache_creation_input_tokens: Buffer.byteLength(options.body, "utf8"),
       output_tokens: 1_200
     });
   };
-  const handler = createConversationalEditHandler({ env: cappedEnv, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: "server-project-test" } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env: cappedEnv, fetchImpl }) });
+  const handler = createConversationalEditHandler({ env: cappedEnv, spendingLedger: budget, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env: cappedEnv, spendingLedger: budget, fetchImpl }) });
   let currentProject = project;
   let rejected = 0;
   for (const { prompt } of commands) {
@@ -200,14 +273,14 @@ test("four consecutive browser instructions remain under one cumulative ceiling 
     }
     rejected += 1;
     assert.equal(response.status, 503);
-    assert.match((await response.json()).error, /session spending ceiling would be exceeded/);
+    assert.match((await response.json()).error, /could not complete/);
     assert.ok(captured.length <= requestsBeforeInstruction + 1, "budget rejection may follow a tool-use response, but blocks the next paid request before inference");
   }
-  const ledger = await createClaudeSessionBudgetLedger({ directory: budgetDirectory }).snapshot(project.id, 0.1);
-  const reserved = Object.values(ledger.reservations).reduce((sum, item) => sum + item.reservedMicros, 0);
+  const ledger = budget.accounts.get(TEST_SUBSCRIBER_ID);
+  const reserved = [...budget.reservations.values()].filter((item) => item.state === "reserved" || item.state === "held").reduce((sum, item) => sum + item.reservedMicros, 0);
   assert.ok(rejected >= 1, "the cumulative ceiling rejects one or more instructions before the sequence can exceed it");
-  assert.ok(ledger.spentMicros + reserved <= ledger.ceilingMicros);
-  assert.equal(ledger.requestCount, captured.length);
+  assert.ok(ledger.spentMicros + reserved <= 1_000_000);
+  assert.equal(budget.reservations.size, captured.length);
 });
 
 test("simulated Claude selects typography tools through the project route and retains contextual edits", async () => {
@@ -240,7 +313,8 @@ test("simulated Claude selects typography tools through the project route and re
     else return providerResponse([{ type: "text", text: "I cannot safely resolve this request." }], "end_turn");
     return providerResponse([{ type: "tool_use", id: `sim-typography-${captured.length}`, name: "apply_project_edits", input: { operations } }], "tool_use");
   };
-  const handler = createConversationalEditHandler({ env: { ...env, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" }, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: "server-project-test" } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env: { ...env, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" }, fetchImpl: simulatedFetchFor(request) }) });
+  const typographyLedger = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({ env: { ...env, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" }, spendingLedger: typographyLedger, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env: { ...env, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" }, spendingLedger: typographyLedger, fetchImpl: simulatedFetchFor(request) }) });
   let current = project;
   for (const prompt of prompts) {
     const response = await submit(handler, current, prompt);
@@ -273,6 +347,10 @@ test("invalid simulated typography tool calls return no successful edit", async 
   };
   const handler = makeHandler(fetchImpl, []);
   const response = await submit(handler, makeProject(), "Add a title outside the composition.");
-  assert.equal(response.status, 422);
-  assert.equal((await response.json()).error, "No supported edit was executed. The saved project is unchanged.");
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.edited, false);
+  assert.equal(result.project.timeline[0].start, 0);
+  assert.equal(result.mode, "claude_agent_no_edit");
+  assert.match(result.confirmation, /safely apply/);
 });

@@ -15,6 +15,9 @@ function database() {
   return pool;
 }
 
+/** Internal shared PostgreSQL pool for durable server-side safety ledgers. */
+export function getJobStorePool() { return database(); }
+
 /** Test/process shutdown hook for the module-owned connection pool. */
 export async function closeJobStorePool() {
   if (!pool) return;

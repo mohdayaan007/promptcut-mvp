@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createConversationalEditHandler } from "../src/app/api/conversational-editor/edit/route.js";
 
-const SUBSCRIBER_ID = "subscriber-test-1";
+const SUBSCRIBER_ID = "11111111-1111-4111-8111-111111111111";
 
 function projectWithSources(count) {
   const sources = Array.from({ length: count }, (_, index) => ({
@@ -81,11 +81,48 @@ test("Claude stays disabled for public requests despite client-supplied provider
   const response = await post(handle, projectWithSources(1), "Add a timed title", { provider: "claude", model: "client-choice", spendingApproved: true, apiKey: "attacker-secret" });
   assert.equal(response.status, 503);
   const result = await response.json();
-  assert.match(result.error, /AI editing is disabled for the public beta/);
-  assert.match(result.error, /No provider request was made/);
+  assert.match(result.error, /Claude interpretation is unavailable for this account/);
+  assert.match(result.error, /AI was not called/);
   assert.equal("project" in result, false);
   assert.equal(JSON.stringify(result).includes("server-only-test-secret"), false);
   assert.equal(agentCalls, 0);
+});
+
+test("client settings and the former public toggle cannot activate Claude for a non-founder account", async () => {
+  let agentCalls = 0;
+  const handle = handler({
+    session: { subscriber_id: SUBSCRIBER_ID },
+    env: {
+      ANTHROPIC_API_KEY: "server-only-test-secret",
+      CLIPONAUT_CLAUDE_FOUNDER_TEST_ENABLED: "true",
+      CLIPONAUT_CLAUDE_SPEND_APPROVED: "true",
+      CLIPONAUT_CLAUDE_MAX_USD: "1",
+      CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID: "22222222-2222-4222-8222-222222222222",
+      CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true"
+    },
+    agentRunner: async () => { agentCalls += 1; throw new Error("must remain disabled"); }
+  });
+  const response = await post(handle, projectWithSources(1), "Add a timed title", { provider: "claude", apiKey: "attacker-secret", spendingApproved: true });
+  assert.equal(response.status, 503);
+  assert.equal(agentCalls, 0);
+  assert.equal(JSON.stringify(await response.json()).includes("attacker-secret"), false);
+});
+
+test("an approved founder agent failure does not silently fall back to deterministic parsing", async () => {
+  const handle = handler({
+    env: {
+      CLIPONAUT_CLAUDE_FOUNDER_TEST_ENABLED: "true",
+      CLIPONAUT_CLAUDE_SPEND_APPROVED: "true",
+      CLIPONAUT_CLAUDE_MAX_USD: "1",
+      CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID: SUBSCRIBER_ID
+    },
+    agentRunner: async () => { throw new Error("Claude preflight blocked: simulated missing credentials"); }
+  });
+  const response = await post(handle, projectWithSources(1), "Remove the first 5 seconds of Video 1");
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal("project" in body, false);
+  assert.match(body.error, /could not complete/);
 });
 
 test("trim fallback remains available while paid Claude is disabled", async () => {

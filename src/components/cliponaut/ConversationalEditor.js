@@ -596,6 +596,18 @@ export function ConversationalEditor() {
       if (!response.ok) throw new Error(edit.error || "This instruction could not be applied.");
       const userMessage = { id: crypto.randomUUID(), role: "user", text: instruction.trim() };
       const assistantMessage = projectStatusMessage(edit.confirmation);
+      if (edit.edited === false) {
+        const nextProject = {
+          ...activeProject,
+          updatedAt: new Date().toISOString(),
+          messages: [...activeProject.messages, userMessage, assistantMessage]
+        };
+        await saveConversationalProject(nextProject);
+        setProject(nextProject);
+        setInstruction("");
+        setStatus("No edit applied. The project is unchanged.");
+        return;
+      }
       const nextProject = {
         ...(edit.project || activeProject),
         revision: activeProject.revision + 1,

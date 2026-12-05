@@ -6,6 +6,7 @@ import { MAX_VIDEO_COUNT } from "@/lib/media/media-config";
 import { customerSessionToken } from "@/lib/customer-auth";
 import { getCustomerSession } from "@/lib/jobs/job-store";
 import { isTrustedCustomerOrigin } from "@/lib/customer-request-origin";
+import { createClaudeSpendingLedger } from "@/lib/editor-core/claude-spending-ledger";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 100_000;
@@ -26,6 +27,7 @@ function fallbackEdit(project, prompt) {
 export function createConversationalEditHandler({
   env = process.env,
   agentRunner = runClaudeProjectEditingAgent,
+  spendingLedger = createClaudeSpendingLedger(),
   sessionResolver = (request) => getCustomerSession(customerSessionToken(request)),
   projectIdentityVerifier = verifyConversationalProjectIdentity
 } = {}) {
@@ -46,35 +48,40 @@ export function createConversationalEditHandler({
       const ownership = projectIdentityVerifier(project.serverIdentity?.token, session.subscriber_id);
       if (!ownership || ownership.projectId !== project.serverIdentity?.projectId) return responseError("This project is not available to the signed-in account.", 404);
 
-      // Public inference is a server-only opt-in. Browser fields such as provider,
-      // model, or spending approval are never read here.
-      if (env.CLIPONAUT_PUBLIC_CLAUDE_ENABLED !== "true") {
+      // Paid inference is restricted to one server-configured Cliponaut account.
+      // Browser fields such as provider, model, approval, cost or owner are ignored.
+      const founderClaudeEnabled = env.CLIPONAUT_CLAUDE_FOUNDER_TEST_ENABLED === "true"
+        && env.CLIPONAUT_CLAUDE_SPEND_APPROVED === "true"
+        && env.CLIPONAUT_CLAUDE_MAX_USD === "1"
+        && typeof env.CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID === "string"
+        && session.subscriber_id === env.CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID;
+      if (!founderClaudeEnabled) {
         try { return Response.json(fallbackEdit(project, prompt.trim())); }
         catch {
-          return responseError("AI editing is disabled for the public beta. No provider request was made and the project is unchanged.", 503);
+          return responseError("Claude interpretation is unavailable for this account. AI was not called and the project is unchanged.", 503);
         }
       }
       const tools = createConversationalProjectTools(project);
       let result;
       try {
-        result = await agentRunner({ prompt: prompt.trim(), context: conversationalAgentContext(project), tools, env });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "The editing agent could not process this request.";
-        if (message.startsWith("Claude preflight blocked:")) {
-          try { return Response.json(fallbackEdit(project, prompt.trim())); }
-          catch {
-            return responseError("AI editing is unavailable because Claude is not configured and approved, and this request is outside the supported local trim/reorder edits. Nothing was changed.", 503);
-          }
-        }
-        return responseError(message, 503);
+        result = await agentRunner({ prompt: prompt.trim(), context: conversationalAgentContext(project), tools, ownerSubscriberId: session.subscriber_id, serverProjectId: ownership.projectId, env, spendingLedger });
+      } catch {
+        return responseError("Claude editing could not complete this request. Any provider usage or open reservation remains recorded; no edit was returned.", 503);
       }
       const successful = (result?.toolResults || []).filter((entry) => entry && Array.isArray(entry.applied) && entry.project);
       if (!successful.length) {
-        return responseError("No supported edit was executed. The saved project is unchanged.", 422);
+        try {
+          await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: [] });
+        } catch { return responseError("The private Claude run record could not be verified. No edit was returned.", 503); }
+        return Response.json({ project, confirmation: "I couldn't safely apply an edit. Please clarify the source or supported change you want. The project is unchanged.", mode: "claude_agent_no_edit", edited: false });
       }
       const executed = successful.at(-1);
+      try {
+        const operationTypes = successful.flatMap((entry) => entry.applied.map((operation) => operation?.type).filter(Boolean));
+        await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: operationTypes });
+      } catch { return responseError("The private Claude run record could not be verified. No edit was returned.", 503); }
       const confirmation = summarizeConversationalEditResult(executed.applied, executed.project);
-      return Response.json({ project: executed.project, timeline: executed.project.timeline, plan: executed.project.plan, confirmation, mode: "claude_agent", model: result.model || null, usage: result.usage || null });
+      return Response.json({ project: executed.project, timeline: executed.project.timeline, plan: executed.project.plan, confirmation, mode: "claude_agent", edited: true });
     } catch (error) {
       return responseError(error instanceof Error ? error.message : "This instruction could not be applied.", 400);
     }
