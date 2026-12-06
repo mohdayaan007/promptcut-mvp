@@ -1,6 +1,8 @@
 import { moveSequenceClip, removeOutputInterval, validateConversationPlan } from "./conversation-state.js";
+import { createMediaProfile } from "./media-profile.js";
 import { FONT_CATALOG } from "@/lib/title-config";
-import { titleGraphemes } from "@/lib/typography/agentic-title-model";
+import { titleGraphemes, titleRevealStages } from "@/lib/typography/agentic-title-model";
+import { TitleLayoutError, titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
 
 const TITLE_POSITIONS = ["top-left", "top-center", "top-right", "upper-third", "center", "center-left", "center-right", "bottom-left", "bottom-center", "bottom-right"];
 const TITLE_SIZE_SCHEMA = { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] };
@@ -110,6 +112,37 @@ export const CONVERSATIONAL_AGENT_TOOLS = Object.freeze([Object.freeze({
 function fail(message) { throw new Error(message); }
 function sequenceOf(plan) { return plan.operations.find((operation) => operation.type === "sequence"); }
 function round(value) { return Math.round(value * 1_000_000) / 1_000_000; }
+
+function titleOutputDimensions(plan, sourceCatalog) {
+  const sourceById = new Map(sourceCatalog.map((source) => [source.sourceId, source]));
+  const sequence = sequenceOf(plan);
+  const sourceIds = sequence
+    ? [...new Set(sequence.clips.map((clip) => clip.sourceId))]
+    : sourceCatalog.map((source) => source.sourceId);
+  const media = sourceIds.map((sourceId) => sourceById.get(sourceId));
+  if (!media.length || media.some((source) => !Number.isFinite(source?.width) || !Number.isFinite(source?.height) || source.width <= 0 || source.height <= 0)) {
+    fail("The project does not have valid output dimensions for typography.");
+  }
+  const profile = createMediaProfile({ media, exportQuality: "standard" });
+  return { width: profile.width, height: profile.height };
+}
+
+function validateChangedTitleLayouts(plan, sourceCatalog) {
+  const dimensions = titleOutputDimensions(plan, sourceCatalog);
+  for (const title of plan.operations.filter((operation) => operation.type === "title")) {
+    try {
+      for (const stage of titleRevealStages(title)) {
+        titleLayoutPlan(title, { ...dimensions, visibleUnits: stage.visibleUnits });
+      }
+    } catch (error) {
+      if (error instanceof TitleLayoutError) {
+        fail("The requested title cannot fit in this project's output frame. The project is unchanged.");
+      }
+      throw error;
+    }
+  }
+}
+
 function ensureRunIds(runs) {
   return runs.map((run) => run.runId ? run : { ...run, runId: `run-${crypto.randomUUID()}` });
 }
@@ -246,7 +279,11 @@ export function createConversationalProjectTools(inputProject) {
   return {
     async apply_project_edits({ operations }) {
       if (!Array.isArray(operations) || !operations.length || operations.length > 5) fail("Provide one to five supported edit operations.");
-      const checkpoint = { project, plan, timeline, history, appliedCount: applied.length };
+      // Typography operations append to history before the candidate layout is
+      // checked. Keep an independent snapshot so a failed fit cannot leak an
+      // undo entry from the rejected candidate.
+      const checkpoint = { project, plan, timeline, history: structuredClone(history), appliedCount: applied.length };
+      let titleLayoutChanged = false;
       try {
       for (const operation of operations) {
         if (!operation || typeof operation !== "object" || Array.isArray(operation)) fail("An edit operation must be an object.");
@@ -301,6 +338,7 @@ export function createConversationalProjectTools(inputProject) {
           if (nextPlan.operations.filter((item) => item.type === "title").length > 20) fail("A project can contain at most 20 timed text layers.");
           history.push({ type: "typography", layerId: title.layerId, beforeTitles, afterTitles: nextPlan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
           plan = nextPlan;
+          titleLayoutChanged = true;
           applied.push({ type: "add_text_layer", layerId: title.layerId, text: title.text, start: title.start, end: title.end, status: "applied" });
           continue;
         }
@@ -320,6 +358,7 @@ export function createConversationalProjectTools(inputProject) {
           if (updated.start < 0 || updated.end > duration || updated.end <= updated.start) fail("Updated title timing must fall inside the current edited composition.");
           plan = validateConversationPlan({ ...plan, operations }, sourceCatalog);
           history.push({ type: "typography", layerId: operation.layerId, beforeTitles, afterTitles: plan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
+          titleLayoutChanged = true;
           applied.push({ type: "update_text_layer", layerId: operation.layerId, text: updated.text, status: "applied" });
           continue;
         }
@@ -340,6 +379,7 @@ export function createConversationalProjectTools(inputProject) {
           operations[titleIndex] = { ...title, runs };
           plan = validateConversationPlan({ ...plan, operations }, sourceCatalog);
           history.push({ type: "typography", layerId: operation.layerId, runId: operation.runId, beforeTitles, afterTitles: plan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
+          titleLayoutChanged = true;
           applied.push({ type: "update_text_run", layerId: operation.layerId, runId: operation.runId, text: title.text, status: "applied" });
           continue;
         }
@@ -360,6 +400,7 @@ export function createConversationalProjectTools(inputProject) {
           operations[titleIndex] = { ...title, ...changed };
           plan = validateConversationPlan({ ...plan, operations }, sourceCatalog);
           history.push({ type: "typography", layerId: operation.layerId, runId: operation.runId, beforeTitles, afterTitles: plan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
+          titleLayoutChanged = true;
           applied.push({ type: "update_text_span", layerId: operation.layerId, runId: operation.runId, start: operation.start, end: operation.end, text: changed.text, status: "applied" });
           continue;
         }
@@ -370,6 +411,7 @@ export function createConversationalProjectTools(inputProject) {
             const restored = restoreTypography(plan, history);
             plan = validateConversationPlan(restored.plan, sourceCatalog);
             history = restored.history;
+            titleLayoutChanged = true;
             applied.push({ type: "undo_last_edit", reverted: "typography", layerId: last.layerId, status: "applied" });
           } else if (last.type === "move") {
             const undone = undoLastMove(plan, timeline, history, sourceCatalog);
@@ -382,6 +424,7 @@ export function createConversationalProjectTools(inputProject) {
         }
         fail(`The requested operation “${String(operation.type || "unknown").slice(0, 40)}” is not supported.`);
       }
+      if (titleLayoutChanged) validateChangedTitleLayouts(plan, sourceCatalog);
       const titleLayers = plan.operations.filter((item) => item.type === "title");
       const selectedChange = applied.findLast((item) => ["add_text_layer", "update_text_layer", "update_text_run", "update_text_span"].includes(item.type));
       const requestedSelection = selectedChange?.layerId || project.selectedTextLayerId;

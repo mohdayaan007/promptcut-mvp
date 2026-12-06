@@ -194,6 +194,36 @@ test("shared font-aware layout preserves whole words, intentional lines, rich ru
   assert.throws(() => titleLayoutPlan(impossible, { width: 540, height: 960 }), TitleLayoutError);
 });
 
+test("conversational title tools reject unrenderable spans before saving while preserving fitted title history", async () => {
+  const tools = createConversationalProjectTools(makeProject());
+  const accepted = await tools.apply_project_edits({ operations: [
+    {
+      type: "add_text_layer", text: "NIVEA", start: 3, end: 8, font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular", position: "top-center",
+      animation: { reveal: { by: "character", interval: 1 } },
+      runs: [{ text: "NIVEA", font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular" }]
+    },
+    {
+      type: "add_text_layer", text: "RADIANCE\r\nRITUAL", start: 4, end: 8, font: "instrumentSerif", size: 88, color: "#F8F1E6", weight: "regular", position: "center",
+      runs: [{ text: "RADIANCE\r\nRITUAL", font: "instrumentSerif", size: 88, color: "#F8F1E6", weight: "regular" }]
+    }
+  ] });
+  const acceptedTitles = titlesOf(accepted.project);
+  const nivea = acceptedTitles.find((title) => title.text === "NIVEA");
+  const crlf = acceptedTitles.find((title) => title.text === "RADIANCE\r\nRITUAL");
+  assert.ok(nivea);
+  assert.ok(crlf, "an authored CRLF break remains a valid title layout");
+  assert.deepEqual(titleLayoutPlan(crlf, { width: 540, height: 960 }).lines.map((line) => line.fragments.map((fragment) => fragment.text).join("")), ["RADIANCE", "RITUAL"]);
+
+  await assert.rejects(() => tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: crlf.layerId, runId: crlf.runs[0].runId, start: 0, end: 15,
+    set: { text: "SUPERCALIFRAGILISTICEXPIALIDOCIOUS", size: 200 }
+  }] }), /cannot fit in this project's output frame\. The project is unchanged/);
+
+  const undone = await tools.apply_project_edits({ operations: [{ type: "undo_last_edit" }] });
+  const remainingTitles = titlesOf(undone.project);
+  assert.deepEqual(remainingTitles, [nivea], "the rejected revision never enters the project or undo history");
+});
+
 async function outputDimensions(file) {
   const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", file]);
   const stream = JSON.parse(stdout).streams?.[0];

@@ -98,8 +98,11 @@ function tokensForRuns(title, visibleUnits, height, scale) {
     const graphemes = titleGraphemes(text);
     for (let index = 0; index < graphemes.length; index += 1) {
       const grapheme = graphemes[index];
+      // Intl.Segmenter preserves CRLF as one grapheme cluster, while some
+      // older callers provide separate CR and LF units. Both forms are an
+      // authored hard line break, never a printable word fragment.
       if (grapheme === "\r" && graphemes[index + 1] === "\n") continue;
-      if (grapheme === "\n" || grapheme === "\r") {
+      if (grapheme === "\r\n" || grapheme === "\n" || grapheme === "\r") {
         flush();
         lines.push([]);
         continue;
