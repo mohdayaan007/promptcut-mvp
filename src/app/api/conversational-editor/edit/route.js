@@ -1,4 +1,4 @@
-import { runClaudeProjectEditingAgent } from "@/lib/editor-core/claude-editing-agent";
+import { claudeProjectAgentFailureDetails, runClaudeProjectEditingAgent } from "@/lib/editor-core/claude-editing-agent";
 import { conversationalAgentContext, createConversationalProjectTools, summarizeConversationalEditResult } from "@/lib/editor-core/conversational-agent-tools";
 import { verifyConversationalProjectIdentity } from "@/lib/editor-core/conversational-project-identity";
 import { applyConversationalEdit } from "@/lib/editor-core/conversational-edit";
@@ -12,6 +12,22 @@ export const runtime = "nodejs";
 const MAX_BODY_BYTES = 100_000;
 
 function responseError(message, status = 400) { return Response.json({ error: message }, { status }); }
+
+function logAgentFailure(logger, error) {
+  const details = claudeProjectAgentFailureDetails(error);
+  // Do not log an Error object: it can contain private provider content. These fields are allowlisted above.
+  logger?.error?.(JSON.stringify({ event: "cliponaut_agent_failure", ...details }));
+  return details;
+}
+
+function agentFailureResponse(error, logger) {
+  const details = logAgentFailure(logger, error);
+  const { runId, ...diagnostic } = details;
+  return Response.json({
+    error: "Claude editing could not complete this request. Any provider usage or open reservation remains recorded; no edit was returned.",
+    diagnostic
+  }, { status: 503 });
+}
 
 function fallbackEdit(project, prompt) {
   const sourceCatalog = project.sources.map((source, index) => ({ sourceId: source.sourceId, index, ordinal: source.ordinal, filename: source.name, name: source.name, duration: source.duration, width: source.width, height: source.height, hasAudio: source.hasAudio }));
@@ -29,7 +45,8 @@ export function createConversationalEditHandler({
   agentRunner = runClaudeProjectEditingAgent,
   spendingLedger = createClaudeSpendingLedger(),
   sessionResolver = (request) => getCustomerSession(customerSessionToken(request)),
-  projectIdentityVerifier = verifyConversationalProjectIdentity
+  projectIdentityVerifier = verifyConversationalProjectIdentity,
+  logger = console
 } = {}) {
   return async function POST(request) {
     try {
@@ -65,21 +82,25 @@ export function createConversationalEditHandler({
       let result;
       try {
         result = await agentRunner({ prompt: prompt.trim(), context: conversationalAgentContext(project), tools, ownerSubscriberId: session.subscriber_id, serverProjectId: ownership.projectId, env, spendingLedger });
-      } catch {
-        return responseError("Claude editing could not complete this request. Any provider usage or open reservation remains recorded; no edit was returned.", 503);
+      } catch (error) {
+        return agentFailureResponse(error, logger);
       }
       const successful = (result?.toolResults || []).filter((entry) => entry && Array.isArray(entry.applied) && entry.project);
       if (!successful.length) {
         try {
           await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: [] });
-        } catch { return responseError("The private Claude run record could not be verified. No edit was returned.", 503); }
+        } catch (error) {
+          return agentFailureResponse(error, logger);
+        }
         return Response.json({ project, confirmation: "I couldn't safely apply an edit. Please clarify the source or supported change you want. The project is unchanged.", mode: "claude_agent_no_edit", edited: false });
       }
       const executed = successful.at(-1);
       try {
         const operationTypes = successful.flatMap((entry) => entry.applied.map((operation) => operation?.type).filter(Boolean));
         await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: operationTypes });
-      } catch { return responseError("The private Claude run record could not be verified. No edit was returned.", 503); }
+      } catch (error) {
+        return agentFailureResponse(error, logger);
+      }
       const confirmation = summarizeConversationalEditResult(executed.applied, executed.project);
       return Response.json({ project: executed.project, timeline: executed.project.timeline, plan: executed.project.plan, confirmation, mode: "claude_agent", edited: true });
     } catch (error) {

@@ -159,10 +159,11 @@ export function createClaudeSpendingLedger({ poolProvider = getJobStorePool } = 
       const allowedCodes = new Set(["provider_failure", "invalid_response", "invalid_usage", "settlement_failure"]);
       const code = allowedCodes.has(failureCode) ? failureCode : "provider_failure";
       await transaction(poolProvider(), async (client) => {
-        await client.query(
+        const updated = await client.query(
           "UPDATE claude_spend_reservations SET state='held',failure_code=$3,updated_at=now() WHERE id=$1 AND subscriber_id=$2 AND state='reserved'",
           [reservation, owner, code]
         );
+        if (updated.rowCount !== 1) throw new ClaudeSpendingLedgerError("The provider usage reservation could not be held; its accounting state is unknown.");
       });
     },
 

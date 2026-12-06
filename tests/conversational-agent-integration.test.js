@@ -161,11 +161,13 @@ test("one simulated tool call applies multiple operations against the current st
 
 test("unsupported simulated tool calls do not produce a successful edit response", async () => {
   const fetchImpl = async () => providerResponse([{ type: "tool_use", id: "bad", name: "delete_source_files", input: {} }], "tool_use");
-  const response = await submit(makeHandler(fetchImpl, []), makeProject(), "Delete the original file.");
+  const ledger = createMemorySpendingLedger();
+  const response = await submit(makeHandler(fetchImpl, [], ledger), makeProject(), "Delete the original file.");
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.edited, false);
   assert.match(result.confirmation, /project is unchanged/);
+  assert.ok([...ledger.reservations.values()].every((entry) => entry.state === "settled"), "invalid tool output is accounted for but never reported as an edit");
 });
 
 test("a rejected edit cannot be reported as successful even if the simulated model claims it completed", async () => {
@@ -210,20 +212,26 @@ test("Claude project preflight blocks paid provider activity without explicit ap
 test("session budget exhaustion rejects through the route without deterministic fallback or success", async () => {
   const { captured } = simulatedFetch();
   const budget = createMemorySpendingLedger();
+  const logs = [];
   budget.accounts.set(TEST_SUBSCRIBER_ID, { spentMicros: 999_999, usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } });
-  const handler = createConversationalEditHandler({ env, spendingLedger: budget, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: budget, fetchImpl: async (...args) => { captured.push(args); return simulatedFetch().fetchImpl(...args); } }) });
+  const handler = createConversationalEditHandler({ env, spendingLedger: budget, logger: { error: (entry) => logs.push(entry) }, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }), projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null, agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: budget, fetchImpl: async (...args) => { captured.push(args); return simulatedFetch().fetchImpl(...args); } }) });
   const project = makeProject();
   const response = await submit(handler, project, commands[0].prompt);
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /could not complete/);
+  const body = await response.json();
+  assert.match(body.error, /could not complete/);
+  assert.deepEqual(body.diagnostic, { category: "spending", stage: "reservation", reservationState: "not_attempted" });
+  assert.match(logs[0], /"category":"spending"/);
   assert.equal(captured.length, 0, "budget rejection occurs before the provider transport");
 });
 
 test("provider transport failures hold the reservation and never return a model success claim", async () => {
   const budget = createMemorySpendingLedger();
+  const logs = [];
   const handler = createConversationalEditHandler({
     env,
     spendingLedger: budget,
+    logger: { error: (entry) => logs.push(entry) },
     sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
     projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
     agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: budget, fetchImpl: async () => { throw new Error("simulated network failure"); } })
@@ -233,7 +241,59 @@ test("provider transport failures hold the reservation and never return a model 
   const body = await response.json();
   assert.equal("project" in body, false);
   assert.doesNotMatch(body.error, /Moved Video/);
+  assert.deepEqual(body.diagnostic, { category: "provider_transport", stage: "provider_request", reservationState: "held" });
+  assert.match(logs[0], /"reservationState":"held"/);
   assert.equal(budget.reservations.size, 1);
+  assert.equal([...budget.reservations.values()][0].state, "held");
+});
+
+test("simulated provider HTTP failures preserve held reservations and expose only safe status diagnostics", async () => {
+  for (const status of [400, 429, 500]) {
+    const budget = createMemorySpendingLedger();
+    const logs = [];
+    const handler = createConversationalEditHandler({
+      env,
+      spendingLedger: budget,
+      logger: { error: (entry) => logs.push(entry) },
+      sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+      projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+      agentRunner: (request) => runClaudeProjectEditingAgent({
+        ...request,
+        env,
+        spendingLedger: budget,
+        fetchImpl: async () => ({ ok: false, status, async json() { return { private_provider_detail: "must not be logged" }; } })
+      })
+    });
+    const response = await submit(handler, makeProject(), "Move Video 3 before Video 2.");
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.deepEqual(body.diagnostic, { category: "provider_http", stage: "provider_response", reservationState: "held", providerHttpStatus: status });
+    assert.equal(JSON.stringify({ body, logs }).includes("private_provider_detail"), false);
+    assert.equal([...budget.reservations.values()][0].state, "held");
+  }
+});
+
+test("simulated malformed provider usage is categorized without returning an edit", async () => {
+  const budget = createMemorySpendingLedger();
+  const logs = [];
+  const handler = createConversationalEditHandler({
+    env,
+    spendingLedger: budget,
+    logger: { error: (entry) => logs.push(entry) },
+    sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({
+      ...request,
+      env,
+      spendingLedger: budget,
+      fetchImpl: async () => ({ ok: true, async json() { return { content: [{ type: "text", text: "private provider text" }], stop_reason: "end_turn", usage: { input_tokens: "not-a-number", output_tokens: 1 } }; } })
+    })
+  });
+  const response = await submit(handler, makeProject(), "Move Video 3 before Video 2.");
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.deepEqual(body.diagnostic, { category: "provider_usage", stage: "usage_validation", reservationState: "held" });
+  assert.equal(JSON.stringify({ body, logs }).includes("private provider text"), false);
   assert.equal([...budget.reservations.values()][0].state, "held");
 });
 

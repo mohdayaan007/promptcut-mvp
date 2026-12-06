@@ -1,5 +1,5 @@
 import { claudeUsageCostMicros, createClaudeSessionBudgetLedger, maximumClaudeRequestCostMicros } from "./claude-session-budget.js";
-import { createClaudeSpendingLedger, FOUNDER_CLAUDE_CEILING_MICROS } from "./claude-spending-ledger.js";
+import { ClaudeSpendingLedgerError, createClaudeSpendingLedger, FOUNDER_CLAUDE_CEILING_MICROS } from "./claude-spending-ledger.js";
 import { randomUUID } from "node:crypto";
 
 // Small Anthropic Messages API loop for the existing Cliponaut edit tools.
@@ -98,6 +98,51 @@ function readConfiguration(env, limits = CLAUDE_AGENT_LIMITS, requireFullCeiling
 
 export const PROJECT_AGENT_LIMITS = Object.freeze({ maxRequests: 4, maxTokensPerResponse: 1200, maxRequestBytes: 65_536, maxToolCalls: 5 });
 
+const PROJECT_AGENT_FAILURE_CATEGORIES = new Set(["preflight", "spending", "provider_transport", "provider_http", "provider_response", "provider_usage", "settlement", "internal", "unknown"]);
+const PROJECT_AGENT_STAGES = new Set(["preflight", "reservation", "provider_request", "provider_response", "response_parse", "usage_validation", "settlement", "agent"]);
+const PROJECT_AGENT_RESERVATION_STATES = new Set(["not_attempted", "reserved", "held", "settled", "hold_unknown", "unknown"]);
+
+/** A safe, structured project-agent failure. It deliberately excludes prompts and provider response bodies. */
+export class ClaudeProjectAgentError extends Error {
+  constructor(message, { category = "unknown", stage = "agent", reservationState = "unknown", providerHttpStatus = null, runId = null } = {}) {
+    super(message);
+    this.name = "ClaudeProjectAgentError";
+    this.category = PROJECT_AGENT_FAILURE_CATEGORIES.has(category) ? category : "unknown";
+    this.stage = PROJECT_AGENT_STAGES.has(stage) ? stage : "agent";
+    this.reservationState = PROJECT_AGENT_RESERVATION_STATES.has(reservationState) ? reservationState : "unknown";
+    this.providerHttpStatus = Number.isInteger(providerHttpStatus) && providerHttpStatus >= 100 && providerHttpStatus <= 599 ? providerHttpStatus : null;
+    this.runId = typeof runId === "string" && runId ? runId : null;
+  }
+}
+
+/** Return only diagnostics that are safe to log or expose to an authenticated caller. */
+export function claudeProjectAgentFailureDetails(error) {
+  if (error instanceof ClaudeProjectAgentError) {
+    return {
+      category: error.category,
+      stage: error.stage,
+      reservationState: error.reservationState,
+      ...(error.providerHttpStatus === null ? {} : { providerHttpStatus: error.providerHttpStatus }),
+      ...(error.runId ? { runId: error.runId } : {})
+    };
+  }
+  return { category: "unknown", stage: "agent", reservationState: "unknown" };
+}
+
+function projectAgentFailure(message, details) {
+  return new ClaudeProjectAgentError(message, details);
+}
+
+async function holdProjectReservation({ spendingLedger, ownerSubscriberId, reservationId, failureCode }) {
+  try {
+    await spendingLedger.hold({ ownerSubscriberId, reservationId, failureCode });
+    return "held";
+  } catch {
+    // Never infer that a failed hold released the reservation; accounting must treat it as unknown.
+    return "hold_unknown";
+  }
+}
+
 function validateProjectToolCall(call, schemas) {
   const schema = schemas.find((entry) => entry.name === call?.name);
   if (!schema || !call?.input || typeof call.input !== "object" || Array.isArray(call.input)) throw new Error("Claude requested an unsupported project editing tool");
@@ -128,19 +173,21 @@ export async function runClaudeProjectEditingAgent({ prompt, context, tools, own
   const founderId = String(env.CLIPONAUT_CLAUDE_FOUNDER_SUBSCRIBER_ID || "");
   if (env.CLIPONAUT_CLAUDE_FOUNDER_TEST_ENABLED !== "true" || env.CLIPONAUT_CLAUDE_SPEND_APPROVED !== "true"
     || !founderId || ownerSubscriberId !== founderId) {
-    throw new Error("Claude preflight blocked: founder-only testing is disabled or this authenticated account is not approved");
+    throw projectAgentFailure("Claude preflight blocked: founder-only testing is disabled or this authenticated account is not approved", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
   }
-  if (env.CLIPONAUT_CLAUDE_MAX_USD !== "1") throw new Error("Claude preflight blocked: the founder account ceiling must be exactly $1.00");
+  if (env.CLIPONAUT_CLAUDE_MAX_USD !== "1") throw projectAgentFailure("Claude preflight blocked: the founder account ceiling must be exactly $1.00", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
   const pricingKeys = ["CLAUDE_MODEL", "CLAUDE_INPUT_USD_PER_MILLION", "CLAUDE_OUTPUT_USD_PER_MILLION", "CLAUDE_CACHE_READ_USD_PER_MILLION", "CLAUDE_CACHE_CREATION_USD_PER_MILLION"];
   if (!env.CLAUDE_MODEL?.trim() || pricingKeys.slice(1).some((key) => positiveNumber(env[key]) === null)) {
-    throw new Error("Claude preflight blocked: verify and explicitly configure the selected model's input, output, and cache prices before a live test");
+    throw projectAgentFailure("Claude preflight blocked: verify and explicitly configure the selected model's input, output, and cache prices before a live test", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
   }
-  const config = readConfiguration(env, PROJECT_AGENT_LIMITS, false, true);
-  if (typeof prompt !== "string" || !prompt.trim() || Buffer.byteLength(prompt, "utf8") > 2_000) throw new Error("Claude project agent requires a bounded editing request");
-  if (!context || typeof context !== "object" || Buffer.byteLength(JSON.stringify(context), "utf8") > 32_000) throw new Error("The current project context is invalid or exceeds the bounded context limit");
-  if (Object.keys(tools || {}).length !== 1 || typeof tools?.apply_project_edits !== "function") throw new Error("Claude project agent requires only the validated apply_project_edits tool");
-  if (typeof fetchImpl !== "function") throw new Error("Fetch is unavailable for the Anthropic Messages API");
-  if (typeof serverProjectId !== "string" || !serverProjectId) throw new Error("Claude preflight blocked: the server-verified project identity is required");
+  let config;
+  try { config = readConfiguration(env, PROJECT_AGENT_LIMITS, false, true); }
+  catch (error) { throw projectAgentFailure(String(error?.message || "Claude preflight blocked."), { category: "preflight", stage: "preflight", reservationState: "not_attempted" }); }
+  if (typeof prompt !== "string" || !prompt.trim() || Buffer.byteLength(prompt, "utf8") > 2_000) throw projectAgentFailure("Claude project agent requires a bounded editing request", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
+  if (!context || typeof context !== "object" || Buffer.byteLength(JSON.stringify(context), "utf8") > 32_000) throw projectAgentFailure("The current project context is invalid or exceeds the bounded context limit", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
+  if (Object.keys(tools || {}).length !== 1 || typeof tools?.apply_project_edits !== "function") throw projectAgentFailure("Claude project agent requires only the validated apply_project_edits tool", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
+  if (typeof fetchImpl !== "function") throw projectAgentFailure("Fetch is unavailable for the Anthropic Messages API", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
+  if (typeof serverProjectId !== "string" || !serverProjectId) throw projectAgentFailure("Claude preflight blocked: the server-verified project identity is required", { category: "preflight", stage: "preflight", reservationState: "not_attempted" });
   const runId = randomUUID();
   const schemas = (await import("./conversational-agent-tools.js")).CONVERSATIONAL_AGENT_TOOLS;
   const recent = (context.recentConversation || []).filter((message) => ["user", "assistant"].includes(message?.role) && typeof message.text === "string").slice(-12);
@@ -161,7 +208,7 @@ export async function runClaudeProjectEditingAgent({ prompt, context, tools, own
       tools: schemas,
       messages
     };
-    if (Buffer.byteLength(JSON.stringify(body), "utf8") > PROJECT_AGENT_LIMITS.maxRequestBytes) throw new Error("Claude preflight blocked: current project conversation exceeds the request-size cost limit");
+    if (Buffer.byteLength(JSON.stringify(body), "utf8") > PROJECT_AGENT_LIMITS.maxRequestBytes) throw projectAgentFailure("Claude preflight blocked: current project conversation exceeds the request-size cost limit", { category: "preflight", stage: "preflight", reservationState: "not_attempted", runId });
     const requestBody = JSON.stringify(body);
     const requestBytes = Buffer.byteLength(requestBody, "utf8");
     let reservation;
@@ -175,28 +222,31 @@ export async function runClaudeProjectEditingAgent({ prompt, context, tools, own
         cacheCreationUsdPerMillion: config.cacheCreationRate,
         outputUsdPerMillion: config.outputRate
       });
-      if (reserveMicros > FOUNDER_CLAUDE_CEILING_MICROS) throw new Error("The conservative maximum for one Claude request exceeds the founder account ceiling.");
+      if (reserveMicros > FOUNDER_CLAUDE_CEILING_MICROS) throw projectAgentFailure("The conservative maximum for one Claude request exceeds the founder account ceiling.", { category: "spending", stage: "reservation", reservationState: "not_attempted", runId });
       reservation = await spendingLedger.reserve({ ownerSubscriberId, serverProjectId, runId, model: config.model, reserveMicros });
     } catch (error) {
-      if (error?.name === "ClaudeSessionBudgetError" || error?.name === "ClaudeSpendingLedgerError") throw error;
-      throw new Error("Claude session budget could not be verified; no provider request was started.");
+      if (error instanceof ClaudeProjectAgentError) throw error;
+      if (error?.name === "ClaudeSessionBudgetError" || error instanceof ClaudeSpendingLedgerError || error?.name === "ClaudeSpendingLedgerError") {
+        throw projectAgentFailure("Claude session budget could not be verified; no provider request was started.", { category: "spending", stage: "reservation", reservationState: "not_attempted", runId });
+      }
+      throw projectAgentFailure("Claude session budget could not be verified; no provider request was started.", { category: "internal", stage: "reservation", reservationState: "not_attempted", runId });
     }
     diagnostics.requestCount += 1;
     let response;
     try {
       response = await fetchImpl(API_URL, { method: "POST", headers: { "content-type": "application/json", "x-api-key": config.apiKey, "anthropic-version": API_VERSION }, body: requestBody, signal: AbortSignal.timeout(120_000) });
     } catch {
-      await spendingLedger.hold({ ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "provider_failure" });
-      throw new Error("Claude provider request failed; its reserved allowance remains held and the edit was not returned.");
+      const reservationState = await holdProjectReservation({ spendingLedger, ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "provider_failure" });
+      throw projectAgentFailure("Claude provider request failed; its reserved allowance remains held and the edit was not returned.", { category: "provider_transport", stage: "provider_request", reservationState, runId });
     }
     if (!response?.ok) {
-      await spendingLedger.hold({ ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "provider_failure" });
-      throw new Error("Claude provider returned an unsuccessful response; its reserved allowance remains held.");
+      const reservationState = await holdProjectReservation({ spendingLedger, ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "provider_failure" });
+      throw projectAgentFailure("Claude provider returned an unsuccessful response; its reserved allowance remains held.", { category: "provider_http", stage: "provider_response", reservationState, providerHttpStatus: Number(response?.status), runId });
     }
     let result;
     try { result = await response.json(); } catch {
-      await spendingLedger.hold({ ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "invalid_response" });
-      throw new Error("Claude provider response could not be verified; its reserved allowance remains held.");
+      const reservationState = await holdProjectReservation({ spendingLedger, ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "invalid_response" });
+      throw projectAgentFailure("Claude provider response could not be verified; its reserved allowance remains held.", { category: "provider_response", stage: "response_parse", reservationState, runId });
     }
     let projectUsage;
     let requestCostMicros;
@@ -204,19 +254,19 @@ export async function runClaudeProjectEditingAgent({ prompt, context, tools, own
       projectUsage = strictProjectUsage(result);
       requestCostMicros = claudeUsageCostMicros(projectUsage, [config.inputRate, config.outputRate, config.cacheReadRate, config.cacheCreationRate]);
     } catch {
-      await spendingLedger.hold({ ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "invalid_usage" });
-      throw new Error("Claude provider usage could not be verified; its reserved allowance remains held.");
+      const reservationState = await holdProjectReservation({ spendingLedger, ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "invalid_usage" });
+      throw projectAgentFailure("Claude provider usage could not be verified; its reserved allowance remains held.", { category: "provider_usage", stage: "usage_validation", reservationState, runId });
     }
     let settled;
     try { settled = await spendingLedger.settle({ ownerSubscriberId, reservationId: reservation.reservationId, actualMicros: requestCostMicros, usage: projectUsage }); }
     catch {
-      await spendingLedger.hold({ ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "settlement_failure" }).catch(() => {});
-      throw new Error("Claude provider usage could not be durably accounted for; the reserved allowance remains held.");
+      const reservationState = await holdProjectReservation({ spendingLedger, ownerSubscriberId, reservationId: reservation.reservationId, failureCode: "settlement_failure" });
+      throw projectAgentFailure("Claude provider usage could not be durably accounted for; the reserved allowance remains held.", { category: "settlement", stage: "settlement", reservationState, runId });
     }
     actualCostMicros += requestCostMicros;
-    if (!settled.withinCeiling) throw new Error("Claude session budget blocked: provider usage exceeded the reserved session allowance; no edit was applied.");
+    if (!settled.withinCeiling) throw projectAgentFailure("Claude session budget blocked: provider usage exceeded the reserved session allowance; no edit was applied.", { category: "spending", stage: "settlement", reservationState: "settled", runId });
     for (const [key, value] of Object.entries(projectUsage)) usage[key] += value;
-    if (!Array.isArray(result?.content)) throw new Error("Anthropic Messages API response has no content blocks");
+    if (!Array.isArray(result?.content)) throw projectAgentFailure("Anthropic Messages API response has no content blocks", { category: "provider_response", stage: "response_parse", reservationState: "settled", runId });
     diagnostics.stopReason = typeof result.stop_reason === "string" ? result.stop_reason : "unknown";
     messages.push({ role: "assistant", content: result.content });
     const calls = result.content.filter((block) => block?.type === "tool_use");
@@ -224,7 +274,7 @@ export async function runClaudeProjectEditingAgent({ prompt, context, tools, own
       finalText = collectText(result.content);
       return { text: finalText, toolResults, runId, model: config.model, usage, estimatedUsageCostUsd: actualCostMicros / 1_000_000, conservativeMaximumCostUsd: config.estimatedMaximumUsd, configuredCostCeilingUsd: config.maxUsd, diagnostics };
     }
-    if (diagnostics.stopReason !== "tool_use") throw new Error("Anthropic response included project edit tools without stop_reason=tool_use");
+    if (diagnostics.stopReason !== "tool_use") throw projectAgentFailure("Anthropic response included project edit tools without stop_reason=tool_use", { category: "provider_response", stage: "response_parse", reservationState: "settled", runId });
     const results = [];
     for (const call of calls) {
       const started = Date.now();

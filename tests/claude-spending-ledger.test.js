@@ -79,8 +79,9 @@ class FakeClient {
     if (q.startsWith("UPDATE claude_spend_reservations SET state='held'")) {
       const [id, owner, failure] = params;
       const row = this.pool.reservations.get(id);
-      if (row?.subscriber_id === owner && row.state === "reserved") Object.assign(row, { state: "held", failure_code: failure });
-      return { rows: [] };
+      const matched = row?.subscriber_id === owner && row.state === "reserved";
+      if (matched) Object.assign(row, { state: "held", failure_code: failure });
+      return { rows: [], rowCount: matched ? 1 : 0 };
     }
     if (q.startsWith("UPDATE claude_spend_reservations SET successful_edit_operations")) {
       const [owner, run, project, operations] = params;
@@ -123,6 +124,14 @@ test("unknown provider outcomes hold their reservation against the account-wide 
   await ledger.hold({ ownerSubscriberId: OWNER_A, reservationId: reservation.reservationId });
   assert.equal(pool.reservations.get(reservation.reservationId).state, "held");
   await assert.rejects(ledger.reserve({ ownerSubscriberId: OWNER_A, serverProjectId: PROJECT_B, runId: RUN_A, model: "mock", reserveMicros: 1 }), /cumulative \$1 spending ceiling/);
+});
+
+test("a missing reservation cannot be reported as safely held", async () => {
+  const { ledger } = makeLedger();
+  await assert.rejects(
+    ledger.hold({ ownerSubscriberId: OWNER_A, reservationId: RUN_A }),
+    /could not be held; its accounting state is unknown/
+  );
 });
 
 test("account rate limits are durable across project requests", async () => {
