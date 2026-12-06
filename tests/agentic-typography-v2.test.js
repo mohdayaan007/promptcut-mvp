@@ -11,6 +11,7 @@ import { executeEditPlan } from "../src/lib/editor-core/edit-executor.js";
 import { probeVideoFile } from "../src/lib/media/media-probe.js";
 import { buildAssDocument } from "../src/lib/title-renderer.js";
 import { createAgenticTitlePreview } from "../src/lib/typography/agentic-title-preview.js";
+import { TitleLayoutError, titleLayoutPlan } from "../src/lib/typography/agentic-title-layout.js";
 import { titleRevealStages } from "../src/lib/typography/agentic-title-model.js";
 
 const run = promisify(execFile);
@@ -154,6 +155,45 @@ test("repeated words remain unambiguous through their authoritative run and grap
   assert.equal(revised.runs[1].runId, title.runs[0].runId, "the requested second occurrence, not a text match, keeps the targeted ID");
 });
 
+test("shared font-aware layout preserves whole words, intentional lines, rich runs, and Unicode safely", () => {
+  const brand = {
+    type: "title", layerId: "title-layout-brand-12345678", text: "NIVEA", start: 3, end: 7,
+    font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular", position: "top-center",
+    runs: [{ runId: "run-layout-brand-12345678", text: "NIVEA", font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular" }]
+  };
+  const brandLayout = titleLayoutPlan(brand, { width: 1080, height: 1920 });
+  assert.equal(brandLayout.lines.length, 1);
+  assert.equal(brandLayout.lines[0].fragments.map((fragment) => fragment.text).join(""), "NIVEA");
+  assert.equal(brandLayout.scale, 1, "a normal one-word brand name must not be broken or unnecessarily shrunk");
+
+  const editorial = {
+    ...brand, layerId: "title-layout-editorial-12345678", text: "RADIANCE\nRITUAL", size: 132,
+    runs: [{ runId: "run-layout-editorial-12345678", text: "RADIANCE\nRITUAL", font: "instrumentSerif", size: 132, color: "#F8F1E6", weight: "regular" }]
+  };
+  const editorialLayout = titleLayoutPlan(editorial, { width: 540, height: 960 });
+  assert.deepEqual(editorialLayout.lines.map((line) => line.fragments.map((fragment) => fragment.text).join("")), ["RADIANCE", "RITUAL"], "explicit line breaks remain authoritative");
+
+  const mixedCopy = {
+    ...brand, layerId: "title-layout-mixed-12345678", text: "BODY LOTION FOR EVERY DAY", size: 72,
+    runs: [
+      { runId: "run-layout-mixed-a-12345678", text: "BODY ", font: "dmSans", size: 72, color: "#FFFFFF", weight: "regular" },
+      { runId: "run-layout-mixed-b-12345678", text: "LOTION", font: "cormorantGaramond", size: 86, color: "#64C98B", weight: "bold", letterSpacing: 1.2 },
+      { runId: "run-layout-mixed-c-12345678", text: " FOR EVERY DAY", font: "dmSans", size: 72, color: "#FFFFFF", weight: "regular" }
+    ]
+  };
+  const mixedLayout = titleLayoutPlan(mixedCopy, { width: 540, height: 960 });
+  const visibleLines = mixedLayout.lines.map((line) => line.fragments.map((fragment) => fragment.text).join(""));
+  assert.ok(visibleLines.length > 1, "natural long copy wraps at a word boundary");
+  assert.ok(mixedLayout.lines.flatMap((line) => line.fragments).some((fragment) => fragment.text === "LOTION"), "a styled word is never split by fitting");
+  assert.ok(mixedLayout.lines.flatMap((line) => line.fragments).some((fragment) => fragment.font === "cormorantGaramond" && fragment.color === "#64C98B"));
+
+  const unicode = { ...brand, layerId: "title-layout-unicode-12345678", text: "A👍🏽B", size: 120, runs: [{ runId: "run-layout-unicode-12345678", text: "A👍🏽B", font: "bodoniModa", size: 120, color: "#FFFFFF", weight: "regular" }] };
+  assert.equal(titleLayoutPlan(unicode, { width: 540, height: 960 }).lines[0].fragments.map((fragment) => fragment.text).join(""), "A👍🏽B");
+
+  const impossible = { ...brand, layerId: "title-layout-impossible-12345678", text: "SUPERCALIFRAGILISTICEXPIALIDOCIOUS", size: 200, runs: [{ runId: "run-layout-impossible-12345678", text: "SUPERCALIFRAGILISTICEXPIALIDOCIOUS", font: "bodoniModa", size: 200, color: "#FFFFFF", weight: "regular" }] };
+  assert.throws(() => titleLayoutPlan(impossible, { width: 540, height: 960 }), TitleLayoutError);
+});
+
 async function outputDimensions(file) {
   const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", file]);
   const stream = JSON.parse(stdout).streams?.[0];
@@ -199,8 +239,10 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
 
   const preview = createAgenticTitlePreview(titles, { width: 540, height: 960 });
   assert.equal(preview.elements.length, 7, "five NIVEA snapshots plus BODY LOTION and the headline");
-  assert.match(preview.styles, /top:13%!important/);
-  assert.match(preview.styles, /top:86%!important/);
+  assert.match(preview.styles, /top:125px!important/);
+  assert.match(preview.styles, /top:762px!important/);
+  assert.match(preview.styles, /overflow-wrap:normal!important/);
+  assert.doesNotMatch(preview.styles, /overflow-wrap:anywhere/);
   assert.match(preview.elements.find((element) => element.id === body.layerId).content, /letter-spacing:1\.2px/);
   assert.match(preview.styles, /visibility:hidden!important/);
   assert.equal(preview.keyframes[nivea.layerId][0].properties.opacity, 0);
@@ -218,7 +260,7 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   assert.match(ass, /Dialogue: 3,0:00:07\.00,0:00:12\.00/);
   assert.match(ass, /\\an8\\pos\(270,125\)\\fad\(350,0\)/);
   assert.match(ass, /\\alpha&HFF&/);
-  assert.match(ass, /\\an5\\pos\(270,826\).*\\fsp1\.2/);
+  assert.match(ass, /\\an8\\pos\(270,826\).*\\fsp1\.2/);
   assert.equal((ass.match(/\\move\(270,\d+,270,\d+,0,450\)\\fad\(450,0\)/g) || []).length, 2, "both editorial lines share the reusable slide entrance");
 });
 

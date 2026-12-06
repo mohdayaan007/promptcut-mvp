@@ -19,8 +19,17 @@ function fixtureProject(duration = 15) {
   };
 }
 
-async function previewDocument(seconds) {
+async function previewDocument(seconds, scenario = "v2") {
   const tools = createConversationalProjectTools(fixtureProject());
+  if (scenario === "brand" || scenario === "reveal") {
+    const end = scenario === "brand" ? 7 : 8;
+    const created = await tools.apply_project_edits({ operations: [{
+      type: "add_text_layer", text: "NIVEA", start: 3, end, font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular", position: "top-center", zIndex: 3,
+      ...(scenario === "reveal" ? { animation: { reveal: { by: "character", interval: 1 } } } : {}),
+      runs: [{ text: "NIVEA", font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular" }]
+    }] });
+    return compositionDocument(created.project.plan.operations.filter((operation) => operation.type === "title"), seconds);
+  }
   const created = await tools.apply_project_edits({ operations: [
     {
       type: "add_text_layer", text: "NIVEA", start: 3, end: 12, font: "instrumentSerif", size: 72, color: "#FFFFFF", weight: "regular", position: "top-center", zIndex: 3,
@@ -52,7 +61,10 @@ async function previewDocument(seconds) {
     type: "update_text_span", layerId: body.layerId, runId: lotion.runId, start: 0, end: 6,
     set: { text: "MOISTURIZER" }
   }] })).project;
-  const titles = project.plan.operations.filter((operation) => operation.type === "title");
+  return compositionDocument(project.plan.operations.filter((operation) => operation.type === "title"), seconds);
+}
+
+async function compositionDocument(titles, seconds) {
   const titlePreview = createAgenticTitlePreview(titles, { width: 1080, height: 1920 });
   const snapshotStyles = titlePreview.elements.map((element) => `#${element.id}{visibility:hidden!important}`).concat(titlePreview.elements
     .filter((element) => element.startTime <= seconds && seconds < element.startTime + element.duration)
@@ -97,8 +109,10 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
     if (url.pathname === "/preview") {
       const seconds = Math.max(0, Math.min(14.9, Number(url.searchParams.get("t") || 8)));
+      const requestedScenario = url.searchParams.get("scenario");
+      const scenario = ["v2", "brand", "reveal"].includes(requestedScenario) ? requestedScenario : "v2";
       response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      response.end(await previewDocument(seconds));
+      response.end(await previewDocument(seconds, scenario));
       return;
     }
     if (url.pathname === "/demo.mp4") return serveFile(request, response, path.join(root, "public", "demo.mp4"));

@@ -1,5 +1,6 @@
 import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
-import { titleEntrance, titleLayout, titleLineHeight, titleRevealedRuns, titleRevealStages, titleTextCase } from "@/lib/typography/agentic-title-model";
+import { titleEntrance, titleRevealStages } from "@/lib/typography/agentic-title-model";
+import { titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
 
 function escapeText(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
@@ -15,30 +16,29 @@ function stageElementId(layerId, index) {
   return index ? `${layerId}-reveal-${index}` : layerId;
 }
 
-function titleRunsHtml(title, visibleUnits, elementId, height) {
-  const fragments = titleRevealedRuns(title, visibleUnits);
+function titleRunsHtml(layoutPlan, elementId) {
   const hiddenSelectors = [];
-  const html = fragments.map((run, index) => {
-    const font = FONT_CATALOG[run.font || title.font];
-    if (!font) throw new Error("This title uses a font that is not available in the editor.");
-    const family = font.familyByWeight?.[run.weight] || font.family;
-    const runId = `run-${elementId}-${index}`;
-    if (run.visible === false) hiddenSelectors.push(runId);
-    const size = titleFontSize(run.size ?? title.size ?? "medium", height);
-    const spacing = Number.isFinite(run.letterSpacing) ? `letter-spacing:${run.letterSpacing}px;` : "";
-    return `<span data-hf-id="${runId}" style="font-family:'${escapeText(family)}';font-size:${size}px;color:${escapeText(run.color || title.color || "#FFFFFF")};font-weight:${run.weight === "bold" ? 700 : 400};${spacing}">${escapeText(titleTextCase(run.text, title.renderCaseStyle))}</span>`;
-  }).join("");
+  let runIndex = 0;
+  const html = `<div class="agentic-title-layout">${layoutPlan.lines.map((line, lineIndex) => {
+    const content = line.fragments.map((run) => {
+      const font = FONT_CATALOG[run.font];
+      if (!font) throw new Error("This title uses a font that is not available in the editor.");
+      const family = font.familyByWeight?.[run.weight] || font.family;
+      const runId = `run-${elementId}-${runIndex++}`;
+      if (run.visible === false) hiddenSelectors.push(runId);
+      const spacing = Number.isFinite(run.letterSpacing) ? `letter-spacing:${run.letterSpacing}px;` : "";
+      return `<span data-hf-id="${runId}" style="font-family:'${escapeText(family)}';font-size:${run.size}px;color:${escapeText(run.color)};font-weight:${run.weight === "bold" ? 700 : 400};${spacing}">${escapeText(run.text)}</span>`;
+    }).join("");
+    return `<div class="agentic-title-line" data-title-line="${lineIndex}" style="top:${line.offset}px;height:${layoutPlan.lineHeight}px;line-height:${layoutPlan.lineHeight}px">${content}</div>`;
+  }).join("")}</div>`;
   return { html, hiddenSelectors };
 }
 
-function titleStyle(id, title, layout, hiddenSelectors, zIndex) {
-  const translateX = layout.horizontal === "left" ? "0" : layout.horizontal === "right" ? "-100%" : "-50%";
-  const translateY = layout.vertical === "top" ? "0" : layout.vertical === "bottom" ? "-100%" : "-50%";
-  const top = styleNumber(layout.y * 100);
-  const left = styleNumber(layout.x * 100);
-  const lineHeight = styleNumber(titleLineHeight(title));
+function titleStyle(id, layoutPlan, hiddenSelectors, zIndex) {
+  const translateX = layoutPlan.layout.horizontal === "left" ? "0" : layoutPlan.layout.horizontal === "right" ? "-100%" : "-50%";
+  const left = styleNumber(layoutPlan.layout.x * 100);
   const hidden = hiddenSelectors.map((selector) => `#${id}>div span[data-hf-id="${selector}"]{visibility:hidden!important}`).join("");
-  return `#${id}{z-index:${zIndex}!important}#${id}>div{position:absolute!important;left:${left}%!important;top:${top}%!important;width:auto!important;max-width:86%!important;overflow-wrap:anywhere!important;text-align:${layout.alignment}!important;line-height:${lineHeight}!important;white-space:pre-line!important;transform:translate(${translateX},${translateY})!important;text-shadow:0 2px 12px rgba(0,0,0,.62)!important}${hidden}`;
+  return `#${id}{z-index:${zIndex}!important}#${id}>div{position:absolute!important;left:${left}%!important;top:${layoutPlan.boxTop}px!important;width:${layoutPlan.availableWidth}px!important;max-width:none!important;overflow:visible!important;overflow-wrap:normal!important;word-break:normal!important;text-align:${layoutPlan.layout.alignment}!important;transform:translateX(${translateX})!important;text-shadow:0 2px 12px rgba(0,0,0,.62)!important}#${id}>div .agentic-title-layout{position:relative!important;height:${layoutPlan.blockHeight}px!important;width:100%!important}#${id}>div .agentic-title-line{box-sizing:border-box!important;display:block!important;left:0!important;position:absolute!important;width:100%!important;white-space:pre!important;overflow:visible!important}${hidden}`;
 }
 
 function entranceKeyframes(title, height) {
@@ -70,12 +70,12 @@ export function createAgenticTitlePreview(titles, { width, height }) {
   const keyframes = {};
   const fontIds = new Set();
   for (const [titleIndex, title] of titles.entries()) {
-    const layout = titleLayout(title);
     const stages = titleRevealStages(title);
     const zIndex = 10 + (Number.isInteger(title.zIndex) ? title.zIndex : titleIndex);
     for (const [stageIndex, stage] of stages.entries()) {
       const id = stageElementId(title.layerId || `legacy-title-${titleIndex + 1}`, stageIndex);
-      const rendered = titleRunsHtml(title, stage.visibleUnits, id, height);
+      const layoutPlan = titleLayoutPlan(title, { width, height, visibleUnits: stage.visibleUnits });
+      const rendered = titleRunsHtml(layoutPlan, id);
       const primary = FONT_CATALOG[title.font];
       if (!primary) throw new Error(`Font ${title.font} is not registered.`);
       elements.push({
@@ -85,7 +85,7 @@ export function createAgenticTitlePreview(titles, { width, height }) {
         fontSize: titleFontSize(title.size, height), fontWeight: title.weight === "bold" ? 700 : 400,
         color: title.color, textShadow: true, textOutline: false
       });
-      styles.push(titleStyle(id, title, layout, rendered.hiddenSelectors, zIndex));
+      styles.push(titleStyle(id, layoutPlan, rendered.hiddenSelectors, zIndex));
       if (stageIndex === 0) {
         const animation = entranceKeyframes(title, height);
         if (animation) keyframes[id] = animation;

@@ -1,7 +1,8 @@
 import path from "path";
 import { writeFile } from "fs/promises";
-import { FONT_CATALOG, assColor, titleFontDirectory, titleFontSize } from "@/lib/title-config";
-import { titleEntrance, titleLayout, titleLineHeight, titleRevealedRuns, titleRevealStages, titleTextCase } from "@/lib/typography/agentic-title-model";
+import { FONT_CATALOG, assColor, titleFontDirectory } from "@/lib/title-config";
+import { titleEntrance, titleRevealStages } from "@/lib/typography/agentic-title-model";
+import { titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
 
 function escapeAssText(value = "") {
   // Never permit ASS override blocks or line-level control syntax from user text.
@@ -13,13 +14,6 @@ function escapeAssText(value = "") {
 
 function escapeAssFont(value = "") {
   return String(value).replace(/[\\{}]/g, "");
-}
-
-function positionForTitle(title, width, height) {
-  const layout = titleLayout(title);
-  const vertical = layout.vertical === "top" ? 7 : layout.vertical === "bottom" ? 1 : 4;
-  const horizontal = layout.horizontal === "left" ? 0 : layout.horizontal === "right" ? 2 : 1;
-  return { alignment: vertical + horizontal, x: Math.round(layout.x * width), y: Math.round(layout.y * height), layout };
 }
 
 function assTimestamp(seconds) {
@@ -46,35 +40,7 @@ function safeReadabilityOverrides(readability) {
   return `\\bord${outline}\\shad${shadow}${outlineColorOverride}`;
 }
 
-function wrapHeroText(value, width, height) {
-  const baseSize = height * 0.14;
-  const maxCharacters = Math.max(8, Math.floor((width * 0.78) / (baseSize * 0.35)));
-  return String(value).split(/\r?\n/).flatMap((line) => {
-    const words = line.trim().split(/\s+/).filter(Boolean);
-    if (!words.length) return [""];
-    const lines = [];
-    let current = "";
-    for (const word of words) {
-      const next = current ? `${current} ${word}` : word;
-      if (current && next.length > maxCharacters) {
-        lines.push(current);
-        current = word;
-      } else current = next;
-    }
-    if (current) lines.push(current);
-    return lines;
-  }).join("\n");
-}
-
-function titleRunSize(run, width, height, presentation, renderedText) {
-  if (presentation !== "hero_display") return titleFontSize(run.size, height);
-  const ideal = Math.round(height * 0.14);
-  const longestLine = Math.max(...String(renderedText).split(/\r?\n/).map((line) => line.length), 1);
-  const widthBound = Math.floor((width * 0.78) / (longestLine * 0.35));
-  return Math.max(12, Math.min(ideal, widthBound));
-}
-
-function runOverrides(run, width, height, readability, presentation, renderedText) {
+function runOverrides(run, readability) {
   const font = FONT_CATALOG[run.font];
   const family = font.familyByWeight?.[run.weight] || font.family;
   const tracking = Number.isFinite(run.letterSpacing) && run.letterSpacing ? `\\fsp${run.letterSpacing}` : "";
@@ -82,40 +48,7 @@ function runOverrides(run, width, height, readability, presentation, renderedTex
   // the next snapshot. This keeps preserved whitespace in the layout while
   // preventing preview-only reveal effects.
   const alpha = run.visible === false ? "\\alpha&HFF&" : "";
-  return `{${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${titleRunSize(run, width, height, presentation, renderedText)}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
-}
-
-function renderedFragments(title, visibleUnits, width, height) {
-  return titleRevealedRuns(title, visibleUnits).flatMap((run) => {
-    const cased = titleTextCase(run.text, title.renderCaseStyle);
-    const text = title.presentation === "hero_display" ? wrapHeroText(cased, width, height) : cased;
-    return text ? [{ ...run, text }] : [];
-  });
-}
-
-function splitFragmentsIntoLines(fragments) {
-  const lines = [[]];
-  for (const fragment of fragments) {
-    const parts = String(fragment.text).split(/(\r?\n)/);
-    for (const part of parts) {
-      if (/^\r?\n$/.test(part)) lines.push([]);
-      else if (part) lines.at(-1).push({ ...fragment, text: part });
-    }
-  }
-  return lines;
-}
-
-function lineY(title, lineIndex, lineFragments, width, height, baseY, layout) {
-  const lineCount = lineFragments.length;
-  if (lineCount < 2) return baseY;
-  // One title has one typographic rhythm: determine all line advances from
-  // the largest run in the layer rather than allowing mixed-size lines to
-  // overlap or drift apart.
-  const largest = Math.max(...lineFragments.flat().map((run) => titleRunSize(run, width, height, title.presentation, run.text)), 12);
-  const advance = Math.round(largest * titleLineHeight(title));
-  if (layout.vertical === "top") return baseY + lineIndex * advance;
-  if (layout.vertical === "bottom") return baseY - (lineCount - 1 - lineIndex) * advance;
-  return baseY + Math.round((lineIndex - (lineCount - 1) / 2) * advance);
+  return `{${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${run.size}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
 }
 
 function entranceTags(title, stageIndex, x, y, height) {
@@ -145,15 +78,14 @@ export function buildAssDocument(titles, { width, height }) {
   ];
 
   for (const [titleIndex, title] of titles.entries()) {
-    const { alignment, x, y, layout } = positionForTitle(title, width, height);
     const layer = Number.isInteger(title.zIndex) ? title.zIndex : titleIndex;
     for (const [stageIndex, stage] of titleRevealStages(title).entries()) {
-      const fragments = renderedFragments(title, stage.visibleUnits, width, height);
-      const lineFragments = splitFragmentsIntoLines(fragments);
-      for (const [lineIndex, fragmentsForLine] of lineFragments.entries()) {
-        const yForLine = lineY(title, lineIndex, lineFragments, width, height, y, layout);
-        const text = fragmentsForLine.map((run) => `${runOverrides(run, width, height, title.readability, title.presentation, run.text)}${escapeAssText(run.text)}`).join("");
-        lines.push(`Dialogue: ${layer},${assTimestamp(stage.start)},${assTimestamp(stage.end)},Default,,0,0,0,,{\\an${alignment}${entranceTags(title, stageIndex, x, yForLine, height)}}${text}`);
+      const layoutPlan = titleLayoutPlan(title, { width, height, visibleUnits: stage.visibleUnits });
+      const x = Math.round(layoutPlan.layout.x * width);
+      for (const line of layoutPlan.lines) {
+        const y = layoutPlan.boxTop + line.offset;
+        const text = line.fragments.map((run) => `${runOverrides(run, title.readability)}${escapeAssText(run.text)}`).join("");
+        lines.push(`Dialogue: ${layer},${assTimestamp(stage.start)},${assTimestamp(stage.end)},Default,,0,0,0,,{\\an${layoutPlan.layout.horizontal === "left" ? 7 : layoutPlan.layout.horizontal === "right" ? 9 : 8}${entranceTags(title, stageIndex, x, y, height)}}${text}`);
       }
     }
   }
