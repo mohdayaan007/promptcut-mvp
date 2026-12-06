@@ -1,95 +1,103 @@
 # Cliponaut Agent Guide
 
-## Read First
+These repository instructions apply to product, design-engineering, agent, media, and release work. Keep this guide aligned with the product's actual architecture and preserve existing user work.
 
-Before substantial engineering work, read:
+## Product identity
 
-1. `CLIPONAUT_ENGINEERING.md`
-2. `PHASES.md`
-3. `PRODUCTION_TESTS.md`
+Cliponaut is an **Agentic Video Editor for UGC Creators**. It is not a hardcoded natural-language command parser or a set of isolated editing demos.
 
-These documents are the current architecture, roadmap, and production-evidence sources of truth.
+The intended product is one coherent editing agent that understands creator intent, inspects the current project and available footage, makes creative decisions, selects validated tools, executes edits, inspects the result, and revises when needed. Its extensible capabilities include typography, creative cuts, trimming, sequencing, transitions, colour grading, audio, captions, effects, compositing, video understanding, and future editing tools. One request may require several capabilities together.
 
-## Product and Architecture
+## Creative intelligence
 
-Cliponaut is a natural-language video editor: users edit video by describing intent rather than operating a timeline.
+### Natural-language flexibility and graceful limitations
 
-The production path is:
+- Never reject a creator's instruction simply because its wording is unfamiliar, unconventional, vague or absent from examples.
+- The central AI agent must dynamically interpret intent using the conversation, footage, timeline and existing project context.
+- Support open-ended creative directions and coordinate multiple editing tools when necessary.
+- Do not introduce hardcoded natural-language command matching or force creators to use specific prompt formats.
+- If a request is ambiguous, make a reasonable interpretation when safe; ask a focused question only when necessary.
+- If a capability is unsupported, explain the specific limitation, attempt a useful supported alternative when authorized, or offer one to the creator.
+- Refuse unsafe or unauthorized operations when required. Never bypass ownership, spending or other safety safeguards.
+- Never claim success unless the requested edit was actually executed and verified.
 
-Browser / Next.js UI
-→ direct private multipart upload
-→ object storage
-→ durable PostgreSQL edit job
-→ Railway worker
-→ ffprobe/media validation
-→ Gemini understanding/planning where required
-→ strict server validation
-→ deterministic FFmpeg execution
-→ private output storage
-→ signed result URL
-→ browser
+Apply these principles to the entire agentic video editor, not only to typography or another individual capability. Deterministic tools are for safe execution; they must not become a substitute language interpreter.
 
-The browser does not keep an edit alive. Once queued, durable job processing continues independently of the browser session.
+- Preserve conversational context, stable source and layer identities, and prior edits. Prefer non-destructive revisions.
+- Keep one coherent project-scoped agent coordinating the available validated capabilities. Do not create separate capability chatbots or isolated phrase interpreters.
 
-## Current Constraints
+## Existing architecture to preserve
 
-- Support up to five ordered video sources.
-- Stable `source-1` through `source-5` IDs are authoritative; filenames are descriptive only.
-- Preserve V1 behavior while extending V2 source-aware plans.
-- AI interprets. Server validates. FFmpeg executes.
-- Semantic uncertainty must reject safely; never silently choose a source or moment.
-- Preserve durable job, recovery, cancellation, and cleanup behavior.
-- Worker concurrency is intentionally `1`. Never hide queue or process-lifecycle bugs by blindly increasing it.
-- Keep storage private. Do not expose signed URLs, access tokens, Gemini file URIs, object keys, credentials, or secrets in logs or browser-visible output.
+The repository contains two related editing paths. Inspect the relevant one before changing it; do not assume that browser-local editing and durable jobs share persistence or execution semantics.
 
-## Repository Map
+- The established job path is browser / Next.js → private direct upload → PostgreSQL job → Railway worker → media validation and planning → validated edit plan → FFmpeg execution → private output storage → controlled result access. A queued job must remain independent of the browser session.
+- The `/editor` path has a three-column conversational workspace, browser-local project/media persistence, stable source identities, validated editing tools, and a HyperFrames preview/render integration. Verify the current implementation and its deployment status instead of assuming every working-tree change is live.
+- The central project-scoped agent and its validated tools are the extension point for conversational editing. Keep credentials server-side and keep project ownership checks at the trusted server boundary.
+- The legacy job undo is browser-local Current/Previous successful state, not database-backed history. Do not conflate it with project editing history or promise redo/version-tree behavior unless those are implemented.
 
-- `src/app/page.js` — main Cliponaut client workspace, recovery, and browser-local Single-Step Undo presentation.
-- `src/app/api/uploads/` — upload-session, multipart part-signing, completion, and abort APIs.
-- `src/app/api/jobs/` — job status and cancellation APIs.
-- `src/lib/client/direct-upload.js` — browser direct-upload and local Undo state helpers.
-- `src/lib/jobs/` — job configuration, PostgreSQL store, storage client, and HTTP validation.
-- `src/lib/media/` — server-authoritative media configuration and probing.
-- `src/lib/editor-core/` — edit plans, AI planner, validation, transcription, captions, titles, visual/audio controls, and deterministic FFmpeg execution.
-- `scripts/cliponaut-worker.js` — durable queue worker.
-- `scripts/migrate-jobs.js` — edit-job schema initialization.
-- `tests/jobs.test.js` — focused automated regression suite.
-- `Dockerfile` — production image with Node, FFmpeg/ffprobe, and rendering dependencies.
+Useful references, which may describe older phases and must be checked against current code and evidence:
 
-## Workflow
+- `CLIPONAUT_ENGINEERING.md` — established application and job architecture.
+- `PHASES.md` — historical roadmap and phase claims.
+- `PRODUCTION_TESTS.md` — production acceptance process and safety rules.
+- `docs/CLIPONAUT_STATE.md` — current implementation and verification snapshot.
 
-`main` is the production source-of-truth branch. Current practice uses reviewed, tested commits pushed directly to `main`; do not invent a `develop`-branch requirement.
+## Quality standard
 
-For implementation work:
+The target is genuinely publishable UGC video quality: 9/10–10/10. Feature availability is not evidence of creative quality.
 
-1. Inspect the current code and preserve production-proven behavior.
-2. Keep the change narrowly scoped; do not introduce new infrastructure without an approved need.
-3. Run relevant focused checks plus `npm run test:jobs`, `npm run lint`, and `npm run build` where applicable.
-4. Do not declare a phase complete on lint alone: production acceptance is required.
+When a change affects editing output, verify the whole applicable path: creator request and current project context → agent decision/tool selection → validated project change → actual application preview → rendered/exported output. Inspect real pixels or decoded frames at meaningful timestamps, including edit boundaries; check source identity, aspect ratio, crop, title timing, animation, audio continuity/sync, playback and seeking as applicable. Compare preview and export when both paths exist. Use real representative media where possible and record the source, frames/times, result and limitations. Lint, unit tests, generated HTML, and successful builds are necessary evidence for their scope, but never visual acceptance by themselves. Clearly label simulated provider responses and deterministic fallback behavior; neither proves authentic model interpretation.
 
-Useful commands:
+## Development workflow
 
-```bash
-npm run dev
-npm run test:jobs
-npm run lint
-npm run build
-npm run worker
-npm run migrate:jobs
-```
+For each task:
 
-Full local media processing needs system `ffmpeg`, `ffprobe`, and the required server-side environment configuration. Never commit environment values or production credentials.
+1. Work toward one clear objective and inspect existing code, contracts, tests, worktree state, and relevant instructions first.
+2. Reuse the existing implementation and central agent/tool boundary before adding systems.
+3. Trace the complete relevant pipeline and fix evidenced root causes rather than repeating symptom-level changes.
+4. Implement the requested behavior end-to-end and resolve recoverable local test obstacles.
+5. Run focused tests, syntax/lint/build checks as appropriate; inspect real browser or rendered output where the change affects users' visual or audio experience.
+6. Prepare a clean, reviewable candidate and state exact limitations. Do not call simulated model behavior authentic language understanding.
+7. Keep production deployment separate from implementation. Obtain the required explicit approval before production changes.
 
-## Single-Step Undo
-
-Single-Step Undo is browser-local Current/Previous successful state, not database-backed history. It has no redo, branching, or version tree. Historical job restoration requires that job's opaque access token; Original is an output-less source sentinel. Failed/cancelled jobs do not advance successful state.
-
-The undo presentation must cover outgoing media until the restored media is displayable. Do not reintroduce stale-video flashes or generic job-status messaging during Undo restoration.
-
-## Current Next Product Work
-
-Phase 3C remains in progress. The next planned sub-phase is **Phase 3C-B — Filters & Reference Styling**. It is not implemented or started by this document.
+Avoid unnecessary Terminal commands, duplicate investigations, premature HOLD reports, and repeated setup cycles. Do not start adjacent features before the stated objective is complete.
 
 ## Safety
 
-Do not push, deploy, modify Railway, alter migrations, change worker concurrency, delete storage, or rotate secrets without explicit user authorization. Avoid destructive commands and preserve unrelated working-tree changes.
+- Preserve authentication, project ownership, customer data, original media, private storage, and existing production behavior.
+- Never expose credentials, access tokens, signed URLs, provider payloads, private object keys, or private media in client responses or logs.
+- Never make paid model requests, run database migrations, push, or deploy without the required explicit authorization.
+- Do not weaken spending ceilings, rate limits, ownership validation, upload validation, or other safety controls to speed development.
+- Preserve worker concurrency and job recovery behavior unless the task explicitly authorizes a reviewed change.
+- Do not reset, discard, or overwrite unrelated work. Do not modify generated or user-owned files outside the requested scope.
+
+## Repository map
+
+- `src/app/page.js` — established job-oriented workspace.
+- `src/app/editor/page.js` and `src/components/cliponaut/ConversationalEditor.js` — conversational editor interface.
+- `src/app/api/conversational-editor/` — project creation and editing routes.
+- `src/lib/editor-core/` — plans, validation, agent tools, conversation state, typography, and editing logic.
+- `src/lib/client/conversational-project-store.js` — browser IndexedDB project and media persistence.
+- `src/lib/hyperframes/` — HyperFrames project, preview, and render integration.
+- `src/lib/jobs/` and `scripts/cliponaut-worker.js` — durable jobs, storage, and background worker.
+- `tests/` — automated unit, integration, and acceptance contracts; read each test's setup before relying on its claim.
+
+Useful checks when relevant:
+
+```bash
+npm run test:jobs
+npm run lint
+npm run build
+```
+
+Full media processing may require local `ffmpeg`, `ffprobe`, and server-side environment configuration. Never commit environment values or production credentials.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
