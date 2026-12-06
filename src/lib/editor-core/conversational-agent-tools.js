@@ -1,5 +1,6 @@
 import { moveSequenceClip, removeOutputInterval, validateConversationPlan } from "./conversation-state.js";
 import { FONT_CATALOG } from "@/lib/title-config";
+import { titleGraphemes } from "@/lib/typography/agentic-title-model";
 
 const TITLE_POSITIONS = ["top-left", "top-center", "top-right", "upper-third", "center", "center-left", "center-right", "bottom-left", "bottom-center", "bottom-right"];
 const TITLE_SIZE_SCHEMA = { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] };
@@ -70,6 +71,17 @@ const UPDATE_TEXT_RUN_SCHEMA = {
   },
   required: ["type", "layerId", "runId", "set"], additionalProperties: false
 };
+const UPDATE_TEXT_SPAN_SCHEMA = {
+  type: "object",
+  properties: {
+    type: { const: "update_text_span" }, layerId: { type: "string", minLength: 1, maxLength: 100 }, runId: { type: "string", minLength: 1, maxLength: 100 },
+    // Offsets are zero-based, end-exclusive grapheme positions in the exact
+    // current text for this run, as supplied in authoritative project context.
+    start: { type: "integer", minimum: 0, maximum: 500 }, end: { type: "integer", minimum: 1, maximum: 500 },
+    set: { type: "object", minProperties: 1, maxProperties: 6, properties: { text: { type: "string", minLength: 1, maxLength: 500 }, font: { type: "string", minLength: 1, maxLength: 40 }, size: TITLE_SIZE_SCHEMA, color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" }, weight: { type: "string", enum: ["regular", "bold"] }, letterSpacing: { type: "number", minimum: -2, maximum: 12 } }, additionalProperties: false }
+  },
+  required: ["type", "layerId", "runId", "start", "end", "set"], additionalProperties: false
+};
 
 export const CONVERSATIONAL_AGENT_TOOLS = Object.freeze([Object.freeze({
   name: "apply_project_edits",
@@ -87,6 +99,7 @@ export const CONVERSATIONAL_AGENT_TOOLS = Object.freeze([Object.freeze({
           ADD_TEXT_LAYER_SCHEMA,
           UPDATE_TEXT_LAYER_SCHEMA,
           UPDATE_TEXT_RUN_SCHEMA,
+          UPDATE_TEXT_SPAN_SCHEMA,
           { type: "object", properties: { type: { const: "undo_last_edit" } }, required: ["type"], additionalProperties: false }
         ] }
       }
@@ -107,6 +120,32 @@ function preserveRunIds(runs, existingRuns) {
     fail("A full text-layer update must preserve the stable identities of its existing text segments.");
   }
   return runs;
+}
+function serverRunId() { return `run-${crypto.randomUUID()}`; }
+function replaceRunSpan(title, runIndex, operation) {
+  const run = title.runs?.[runIndex];
+  const graphemes = titleGraphemes(run?.text);
+  if (!Number.isInteger(operation.start) || !Number.isInteger(operation.end) || operation.start < 0 || operation.end <= operation.start || operation.end > graphemes.length) {
+    fail("The text span must be a non-empty range inside the current segment's grapheme boundaries.");
+  }
+  const beforeText = graphemes.slice(0, operation.start).join("");
+  const targetText = graphemes.slice(operation.start, operation.end).join("");
+  const afterText = graphemes.slice(operation.end).join("");
+  const replacementText = operation.set.text === undefined ? targetText : operation.set.text;
+  if (typeof replacementText !== "string" || !replacementText.length || replacementText.length > 500) {
+    fail("The replacement text must be a non-empty bounded string.");
+  }
+  // Keep the targeted segment's identity. Prefixes and suffixes inherit the
+  // exact old style but receive new server identities for later follow-ups.
+  const replacements = [
+    beforeText ? { ...run, runId: serverRunId(), text: beforeText } : null,
+    { ...run, ...operation.set, runId: run.runId, text: replacementText },
+    afterText ? { ...run, runId: serverRunId(), text: afterText } : null
+  ].filter(Boolean);
+  const runs = title.runs.flatMap((entry, index) => index === runIndex ? replacements : [entry]);
+  const text = runs.map((entry) => entry.text).join("");
+  if (runs.length > 20 || !text.length || text.length > 500) fail("The requested text span would exceed supported title bounds.");
+  return { runs, text };
 }
 function nextTitleLayerOrder(plan) {
   const current = plan.operations.filter((operation) => operation.type === "title");
@@ -304,6 +343,26 @@ export function createConversationalProjectTools(inputProject) {
           applied.push({ type: "update_text_run", layerId: operation.layerId, runId: operation.runId, text: title.text, status: "applied" });
           continue;
         }
+        if (operation.type === "update_text_span") {
+          const allowed = ["type", "layerId", "runId", "start", "end", "set"];
+          const setAllowed = ["text", "font", "size", "color", "weight", "letterSpacing"];
+          if (Object.keys(operation).some((key) => !allowed.includes(key)) || typeof operation.layerId !== "string" || typeof operation.runId !== "string"
+            || !operation.set || typeof operation.set !== "object" || Array.isArray(operation.set) || !Object.keys(operation.set).length
+            || Object.keys(operation.set).some((key) => !setAllowed.includes(key))) fail("The text span update is invalid.");
+          const titleIndex = plan.operations.findIndex((item) => item.type === "title" && item.layerId === operation.layerId);
+          if (titleIndex < 0) fail("That text layer is no longer in the current project.");
+          const title = plan.operations[titleIndex];
+          const runIndex = (title.runs || []).findIndex((run) => run.runId === operation.runId);
+          if (runIndex < 0) fail("That text segment is no longer in the current layer.");
+          const beforeTitles = plan.operations.filter((item) => item.type === "title").map((item) => structuredClone(item));
+          const changed = replaceRunSpan(title, runIndex, operation);
+          const operations = [...plan.operations];
+          operations[titleIndex] = { ...title, ...changed };
+          plan = validateConversationPlan({ ...plan, operations }, sourceCatalog);
+          history.push({ type: "typography", layerId: operation.layerId, runId: operation.runId, beforeTitles, afterTitles: plan.operations.filter((item) => item.type === "title"), at: new Date().toISOString() });
+          applied.push({ type: "update_text_span", layerId: operation.layerId, runId: operation.runId, start: operation.start, end: operation.end, text: changed.text, status: "applied" });
+          continue;
+        }
         if (operation.type === "undo_last_edit" && Object.keys(operation).length === 1) {
           const last = history.at(-1);
           if (!last) fail("There is no previous edit to undo.");
@@ -324,7 +383,7 @@ export function createConversationalProjectTools(inputProject) {
         fail(`The requested operation “${String(operation.type || "unknown").slice(0, 40)}” is not supported.`);
       }
       const titleLayers = plan.operations.filter((item) => item.type === "title");
-      const selectedChange = applied.findLast((item) => ["add_text_layer", "update_text_layer", "update_text_run"].includes(item.type));
+      const selectedChange = applied.findLast((item) => ["add_text_layer", "update_text_layer", "update_text_run", "update_text_span"].includes(item.type));
       const requestedSelection = selectedChange?.layerId || project.selectedTextLayerId;
       const selectedTextLayerId = titleLayers.some((item) => item.layerId === requestedSelection) ? requestedSelection : titleLayers[0]?.layerId || null;
       project = { ...project, plan, timeline, editHistory: history, selectedTextLayerId };
@@ -352,6 +411,7 @@ export function summarizeConversationalEditResult(applied, project) {
     if (operation.type === "add_text_layer") return `Added “${operation.text}” from ${operation.start.toFixed(2)}s to ${operation.end.toFixed(2)}s.`;
     if (operation.type === "update_text_layer") return `Updated the existing title “${operation.text}”.`;
     if (operation.type === "update_text_run") return `Updated only the selected segment in “${operation.text}”.`;
+    if (operation.type === "update_text_span") return `Updated only the selected text span in “${operation.text}”.`;
     if (operation.type === "undo_last_edit") return operation.reverted === "typography" ? "Undid the last typography change. The title, footage, and other edits remain." : "Undid the last timeline move.";
     return "Applied a supported edit.";
   }).join(" ");
@@ -368,7 +428,11 @@ export function conversationalAgentContext(project) {
     currentPlan: project.plan,
     selectedTextLayerId: project.selectedTextLayerId || null,
     typographyFontCatalog: Object.values(FONT_CATALOG).map(({ id, family, weights, tags }) => ({ id, family, weights, tags })),
-    textLayers: (project.plan.operations || []).filter((operation) => operation.type === "title").map(({ layerId, text, start, end, font, size, color, weight, position, x, y, zIndex, alignment, offsetY, lineHeight, letterSpacing, animation, runs }) => ({ layerId, text, start, end, font, size, color, weight, position, x, y, zIndex, alignment, offsetY, lineHeight, letterSpacing, animation, runs })),
+    textSpanIndexing: "update_text_span uses zero-based, end-exclusive grapheme offsets within the exact current text of its run.",
+    textLayers: (project.plan.operations || []).filter((operation) => operation.type === "title").map(({ layerId, text, start, end, font, size, color, weight, position, x, y, zIndex, alignment, offsetY, lineHeight, letterSpacing, animation, runs }) => ({
+      layerId, text, start, end, font, size, color, weight, position, x, y, zIndex, alignment, offsetY, lineHeight, letterSpacing, animation,
+      runs: (runs || []).map((run) => ({ ...run, graphemeCount: titleGraphemes(run.text).length }))
+    })),
     editHistory: Array.isArray(project.editHistory) ? project.editHistory.slice(-20) : [],
     recentConversation: recentHistory
   };

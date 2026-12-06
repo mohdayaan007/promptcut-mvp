@@ -342,8 +342,8 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
   // they deliberately do not make a claim about live-model understanding.
   const prompts = [
     "Make this skincare video feel premium and luxurious. Add typography that would suit an expensive beauty brand.",
-    "Make only LOTION bigger, use a different font for it, and leave NIVEA exactly as it is.",
-    "Undo that typography change."
+    "Make only the N in NIVEA bigger, and make LOTION use a different supported font.",
+    "Undo those typography changes."
   ];
   const captured = [];
   const project = makeProject("project-agentic-typography-v2");
@@ -355,6 +355,8 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
 
     const bodyLayer = context.textLayers?.find((layer) => layer.text === "BODY LOTION");
     const lotion = bodyLayer?.runs?.find((run) => run.text === "LOTION");
+    const niveaLayer = context.textLayers?.find((layer) => layer.text === "NIVEA");
+    const nivea = niveaLayer?.runs?.[0];
     let operations;
     if (prompt === prompts[0]) {
       operations = [
@@ -380,10 +382,13 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
           runs: [{ text: "RADIANCE\nRITUAL", font: "instrumentSerif", size: 132, color: "#F8F1E6", weight: "regular" }]
         }
       ];
-    } else if (prompt === prompts[1] && bodyLayer && lotion) {
-      operations = [{ type: "update_text_run", layerId: bodyLayer.layerId, runId: lotion.runId, set: { font: "playfairDisplay", size: 92, color: "#79D69D" } }];
+    } else if (prompt === prompts[1] && bodyLayer && lotion && niveaLayer && nivea) {
+      operations = [
+        { type: "update_text_span", layerId: niveaLayer.layerId, runId: nivea.runId, start: 0, end: 1, set: { font: "playfairDisplay", size: 92 } },
+        { type: "update_text_run", layerId: bodyLayer.layerId, runId: lotion.runId, set: { font: "playfairDisplay", size: 92, color: "#79D69D" } }
+      ];
     } else if (prompt === prompts[2]) {
-      operations = [{ type: "undo_last_edit" }];
+      operations = [{ type: "undo_last_edit" }, { type: "undo_last_edit" }];
     } else {
       return providerResponse([{ type: "text", text: "I cannot safely resolve this request." }], "end_turn");
     }
@@ -417,6 +422,7 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
   const nivea = initialTitles.find((title) => title.text === "NIVEA");
   const initialBody = initialTitles.find((title) => title.text === "BODY LOTION");
   const revisedBody = revisedTitles.find((title) => title.text === "BODY LOTION");
+  const revisedNivea = revisedTitles.find((title) => title.layerId === nivea.layerId);
   assert.deepEqual(nivea.animation.reveal, { by: "character", interval: 1 });
   assert.equal(nivea.position, "top-center");
   assert.equal(initialBody.y, 0.86);
@@ -424,7 +430,10 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
   assert.equal(initialBody.runs[0].font, "dmSans");
   assert.equal(initialBody.runs[1].color, "#64C98B");
   assert.equal(initialBody.runs[1].font, "cormorantGaramond");
-  assert.deepEqual(revisedTitles.find((title) => title.text === "NIVEA"), nivea, "targeting LOTION leaves NIVEA byte-for-byte unchanged");
+  assert.equal(revisedNivea.text, "NIVEA");
+  assert.equal(revisedNivea.runs[0].runId, nivea.runs[0].runId);
+  assert.deepEqual(revisedNivea.runs[0], { ...nivea.runs[0], text: "N", font: "playfairDisplay", size: 92 }, "the valid agent tool call can target one character in a one-run title");
+  assert.deepEqual(revisedNivea.runs[1], { ...nivea.runs[0], runId: revisedNivea.runs[1].runId, text: "IVEA" }, "the untouched suffix retains its original style");
   assert.deepEqual(revisedBody.runs[0], initialBody.runs[0], "the BODY segment is unchanged");
   assert.equal(revisedBody.runs[1].runId, initialBody.runs[1].runId);
   assert.equal(revisedBody.runs[1].font, "playfairDisplay");
@@ -439,6 +448,7 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
   assert.match(followUpRequest.messages.at(-1).content, /run-/);
   const operationSchemas = initialRequest.tools[0].input_schema.properties.operations.items.oneOf;
   assert.ok(operationSchemas.some((schema) => schema.properties.type.const === "update_text_run"));
+  assert.ok(operationSchemas.some((schema) => schema.properties.type.const === "update_text_span"));
 });
 
 test("invalid simulated typography tool calls return no successful edit", async () => {

@@ -15,6 +15,21 @@ export const AGENTIC_TITLE_ENTRANCE_TYPES = Object.freeze(["fade", "slide", "sca
 export const AGENTIC_TITLE_SLIDE_DIRECTIONS = Object.freeze(["up", "down"]);
 export const AGENTIC_TITLE_REVEAL_UNITS = Object.freeze(["character", "word"]);
 
+/**
+ * Text editing and reveal timing share grapheme boundaries. A grapheme is the
+ * smallest user-perceived character, so an emoji with a modifier or a joined
+ * Unicode sequence cannot be split into an invalid visual fragment.
+ */
+export function titleGraphemes(value) {
+  const text = String(value ?? "");
+  if (typeof Intl?.Segmenter === "function") {
+    return [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map(({ segment }) => segment);
+  }
+  // Node and supported browsers have Segmenter. Keep a code-point fallback
+  // for older runtimes rather than ever using UTF-16 code-unit offsets.
+  return Array.from(text);
+}
+
 export function titleLayout(title = {}) {
   const preset = POSITION_COORDINATES[title.position] || POSITION_COORDINATES.center;
   const hasX = Number.isFinite(title.x);
@@ -41,7 +56,7 @@ export function titleTextCase(value, caseStyle) {
 }
 
 export function titleRevealUnitEnds(text, by) {
-  const characters = Array.from(String(text ?? ""));
+  const characters = titleGraphemes(text);
   if (by === "character") return characters.map((_, index) => index + 1);
   const ends = [];
   let index = 0;
@@ -89,7 +104,7 @@ export function titleRevealedRuns(title = {}, visibleUnits = null) {
   const visibleCharacters = ends[Math.max(0, visibleUnits - 1)] ?? 0;
   let offset = 0;
   return runs.flatMap((run) => {
-    const characters = Array.from(String(run.text ?? ""));
+    const characters = titleGraphemes(run.text);
     const visibleLength = Math.max(0, Math.min(characters.length, visibleCharacters - offset));
     offset += characters.length;
     const fragments = [];

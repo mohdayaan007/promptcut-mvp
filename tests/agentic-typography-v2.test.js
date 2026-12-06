@@ -53,12 +53,106 @@ function typographyOperations() {
 
 async function createTypographyProject() {
   const tools = createConversationalProjectTools(makeProject());
-  return (await tools.apply_project_edits({ operations: typographyOperations() })).project;
+  const created = await tools.apply_project_edits({ operations: typographyOperations() });
+  const nivea = titlesOf(created.project).find((title) => title.text === "NIVEA");
+  const styled = await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: nivea.layerId, runId: nivea.runs[0].runId, start: 0, end: 1,
+    set: { font: "playfairDisplay", size: 92 }
+  }] });
+  const body = titlesOf(styled.project).find((title) => title.text === "BODY LOTION");
+  const lotion = body.runs.find((run) => run.text === "LOTION");
+  return (await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: body.layerId, runId: lotion.runId, start: 0, end: 6,
+    set: { text: "MOISTURIZER" }
+  }] })).project;
 }
 
 function titlesOf(project) {
   return project.plan.operations.filter((operation) => operation.type === "title");
 }
+
+test("validated text-span edits split one-run titles, replace wording, and undo without touching other layers", async () => {
+  const tools = createConversationalProjectTools(makeProject());
+  const created = await tools.apply_project_edits({ operations: [
+    { type: "add_text_layer", text: "NIVEA", start: 3, end: 12, font: "instrumentSerif", size: 72, color: "#FFFFFF", weight: "regular", position: "top-center", runs: [{ text: "NIVEA", font: "instrumentSerif", size: 72, color: "#FFFFFF", weight: "regular" }] },
+    { type: "add_text_layer", text: "Every street has", start: 4, end: 12, font: "dmSans", size: 44, color: "#FFFFFF", weight: "regular", position: "bottom-center", runs: [{ text: "Every street has", font: "dmSans", size: 44, color: "#FFFFFF", weight: "regular" }] },
+    { type: "add_text_layer", text: "UNTOUCHED", start: 5, end: 12, font: "playfairDisplay", size: 42, color: "#F8F1E6", weight: "regular", position: "center", runs: [{ text: "UNTOUCHED", font: "playfairDisplay", size: 42, color: "#F8F1E6", weight: "regular" }] }
+  ] });
+  const initialTitles = titlesOf(created.project);
+  const initialNivea = initialTitles.find((title) => title.text === "NIVEA");
+  const originalNiveaRun = structuredClone(initialNivea.runs[0]);
+  const phrase = initialTitles.find((title) => title.text === "Every street has");
+  const untouched = initialTitles.find((title) => title.text === "UNTOUCHED");
+
+  const styled = await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: initialNivea.layerId, runId: originalNiveaRun.runId, start: 0, end: 1,
+    set: { size: 110, font: "playfairDisplay" }
+  }] });
+  const afterNiveaStyle = titlesOf(styled.project);
+  const styledNivea = afterNiveaStyle.find((title) => title.layerId === initialNivea.layerId);
+  assert.equal(styledNivea.text, "NIVEA");
+  assert.equal(styledNivea.runs.length, 2);
+  assert.deepEqual(styledNivea.runs[0], { ...originalNiveaRun, text: "N", size: 110, font: "playfairDisplay" }, "the selected character retains its stable identity");
+  assert.deepEqual(styledNivea.runs[1], { ...originalNiveaRun, runId: styledNivea.runs[1].runId, text: "IVEA" }, "the untouched suffix keeps its exact style");
+  assert.notEqual(styledNivea.runs[1].runId, originalNiveaRun.runId);
+
+  const replaced = await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: phrase.layerId, runId: phrase.runs[0].runId, start: 0, end: 5,
+    set: { text: "Each", color: "#64C98B" }
+  }] });
+  const afterReplacement = titlesOf(replaced.project);
+  const changedPhrase = afterReplacement.find((title) => title.layerId === phrase.layerId);
+  assert.equal(changedPhrase.text, "Each street has");
+  assert.equal(changedPhrase.runs[0].runId, phrase.runs[0].runId);
+  assert.equal(changedPhrase.runs[0].text, "Each");
+  assert.equal(changedPhrase.runs[0].color, "#64C98B");
+  assert.deepEqual(changedPhrase.runs[1], { ...phrase.runs[0], runId: changedPhrase.runs[1].runId, text: " street has" });
+  assert.deepEqual(afterReplacement.find((title) => title.layerId === initialNivea.layerId), styledNivea, "a word replacement does not alter another title");
+  assert.deepEqual(afterReplacement.find((title) => title.layerId === untouched.layerId), untouched, "unrelated text layers are byte-for-byte unchanged");
+
+  const undoneWord = await tools.apply_project_edits({ operations: [{ type: "undo_last_edit" }] });
+  assert.deepEqual(titlesOf(undoneWord.project), afterNiveaStyle, "undo restores the exact composition before the word replacement");
+  const undoneCharacter = await tools.apply_project_edits({ operations: [{ type: "undo_last_edit" }] });
+  assert.deepEqual(titlesOf(undoneCharacter.project), initialTitles, "a second undo restores the original one-run title");
+});
+
+test("text-span boundaries operate on Unicode graphemes and reject unsafe ranges atomically", async () => {
+  const tools = createConversationalProjectTools(makeProject());
+  const created = await tools.apply_project_edits({ operations: [{
+    type: "add_text_layer", text: "A👍🏽B", start: 2, end: 8, font: "dmSans", size: 48, color: "#FFFFFF", weight: "regular", position: "center",
+    runs: [{ text: "A👍🏽B", font: "dmSans", size: 48, color: "#FFFFFF", weight: "regular" }]
+  }] });
+  const title = titlesOf(created.project)[0];
+  const changed = await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: title.layerId, runId: title.runs[0].runId, start: 1, end: 2,
+    set: { color: "#64C98B" }
+  }] });
+  const runs = titlesOf(changed.project)[0].runs;
+  assert.deepEqual(runs.map((run) => run.text), ["A", "👍🏽", "B"]);
+  assert.equal(runs[1].runId, title.runs[0].runId);
+  assert.equal(runs[1].color, "#64C98B");
+  await assert.rejects(() => tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: title.layerId, runId: title.runs[0].runId, start: 1, end: 3, set: { size: 60 }
+  }] }), /grapheme boundaries/);
+  assert.deepEqual(titlesOf(changed.project)[0].runs, runs, "a rejected boundary cannot partially mutate the project");
+});
+
+test("repeated words remain unambiguous through their authoritative run and grapheme range", async () => {
+  const tools = createConversationalProjectTools(makeProject());
+  const created = await tools.apply_project_edits({ operations: [{
+    type: "add_text_layer", text: "go go", start: 2, end: 8, font: "dmSans", size: 48, color: "#FFFFFF", weight: "regular", position: "center",
+    runs: [{ text: "go go", font: "dmSans", size: 48, color: "#FFFFFF", weight: "regular" }]
+  }] });
+  const title = titlesOf(created.project)[0];
+  const changed = await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: title.layerId, runId: title.runs[0].runId, start: 3, end: 5,
+    set: { text: "run", color: "#64C98B" }
+  }] });
+  const revised = titlesOf(changed.project)[0];
+  assert.equal(revised.text, "go run");
+  assert.deepEqual(revised.runs.map((run) => run.text), ["go ", "run"]);
+  assert.equal(revised.runs[1].runId, title.runs[0].runId, "the requested second occurrence, not a text match, keeps the targeted ID");
+});
 
 async function outputDimensions(file) {
   const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", file]);
@@ -94,7 +188,7 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   const project = await createTypographyProject();
   const titles = titlesOf(project);
   const nivea = titles.find((title) => title.text === "NIVEA");
-  const body = titles.find((title) => title.text === "BODY LOTION");
+  const body = titles.find((title) => title.text === "BODY MOISTURIZER");
   const headline = titles.find((title) => title.text === "RADIANCE\nRITUAL");
   assert.deepEqual(titleRevealStages(nivea).map(({ start, end, visibleUnits }) => ({ start, end, visibleUnits })), [
     { start: 3, end: 4, visibleUnits: 1 }, { start: 4, end: 5, visibleUnits: 2 }, { start: 5, end: 6, visibleUnits: 3 },
@@ -112,7 +206,7 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   assert.equal(preview.keyframes[nivea.layerId][0].properties.opacity, 0);
   assert.equal(preview.keyframes[body.layerId][0].properties.scale, 0.84);
   assert.ok(preview.keyframes[headline.layerId][0].properties.y > 0);
-  assert.deepEqual(new Set(preview.fontIds), new Set(["instrumentSerif", "dmSans", "cormorantGaramond"]));
+  assert.deepEqual(new Set(preview.fontIds), new Set(["instrumentSerif", "playfairDisplay", "dmSans", "cormorantGaramond"]));
 
   const compose = (await import("@hyperframes/core")).generateHyperframesHtml;
   const html = compose(preview.elements, 15, { resolution: "portrait", includeStyles: true, includeScripts: false, styles: preview.styles, keyframes: preview.keyframes });

@@ -21,7 +21,7 @@ function fixtureProject(duration = 15) {
 
 async function previewDocument(seconds) {
   const tools = createConversationalProjectTools(fixtureProject());
-  const project = (await tools.apply_project_edits({ operations: [
+  const created = await tools.apply_project_edits({ operations: [
     {
       type: "add_text_layer", text: "NIVEA", start: 3, end: 12, font: "instrumentSerif", size: 72, color: "#FFFFFF", weight: "regular", position: "top-center", zIndex: 3,
       animation: { entrance: { type: "fade", duration: 0.35 }, reveal: { by: "character", interval: 1 } },
@@ -40,7 +40,18 @@ async function previewDocument(seconds) {
       animation: { entrance: { type: "slide", duration: 0.45, direction: "up", distance: 0.06 } },
       runs: [{ text: "RADIANCE\nRITUAL", font: "instrumentSerif", size: 132, color: "#F8F1E6", weight: "regular" }]
     }
-  ] })).project;
+  ] });
+  const nivea = created.project.plan.operations.find((operation) => operation.type === "title" && operation.text === "NIVEA");
+  const styled = await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: nivea.layerId, runId: nivea.runs[0].runId, start: 0, end: 1,
+    set: { font: "playfairDisplay", size: 92 }
+  }] });
+  const body = styled.project.plan.operations.find((operation) => operation.type === "title" && operation.text === "BODY LOTION");
+  const lotion = body.runs.find((run) => run.text === "LOTION");
+  const project = (await tools.apply_project_edits({ operations: [{
+    type: "update_text_span", layerId: body.layerId, runId: lotion.runId, start: 0, end: 6,
+    set: { text: "MOISTURIZER" }
+  }] })).project;
   const titles = project.plan.operations.filter((operation) => operation.type === "title");
   const titlePreview = createAgenticTitlePreview(titles, { width: 1080, height: 1920 });
   const snapshotStyles = titlePreview.elements.map((element) => `#${element.id}{visibility:hidden!important}`).concat(titlePreview.elements
