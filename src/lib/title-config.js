@@ -48,6 +48,7 @@ export const FONT_CATALOG = {
   dmSans: {
     id: "dmSans",
     family: "DM Sans",
+    familyByWeight: { regular: "DM Sans 9pt", bold: "DM Sans 9pt" },
     aliases: ["dm sans", "dmsans"],
     // Variable font from the official google/fonts OFL source. Both supported
     // weights resolve from this one bundled, server-owned file.
@@ -66,6 +67,7 @@ export const FONT_CATALOG = {
   manrope: {
     id: "manrope",
     family: "Manrope",
+    familyByWeight: { regular: "Manrope ExtraLight", bold: "Manrope ExtraLight" },
     aliases: ["manrope"],
     weights: ["regular", "bold"],
     files: { regular: `${FONT_DIRECTORY}/Manrope-Variable.ttf`, bold: `${FONT_DIRECTORY}/Manrope-Variable.ttf` },
@@ -74,6 +76,7 @@ export const FONT_CATALOG = {
   spaceGrotesk: {
     id: "spaceGrotesk",
     family: "Space Grotesk",
+    familyByWeight: { regular: "Space Grotesk Light", bold: "Space Grotesk Light" },
     aliases: ["space grotesk", "spacegrotesk"],
     weights: ["regular", "bold"],
     files: { regular: `${FONT_DIRECTORY}/SpaceGrotesk-Variable.ttf`, bold: `${FONT_DIRECTORY}/SpaceGrotesk-Variable.ttf` },
@@ -81,6 +84,7 @@ export const FONT_CATALOG = {
   },
   archivo: {
     id: "archivo", family: "Archivo", aliases: ["archivo"], weights: ["regular", "bold"],
+    familyByWeight: { regular: "Archivo SemiBold", bold: "Archivo SemiBold" },
     files: { regular: `${FONT_DIRECTORY}/Archivo-Variable.ttf`, bold: `${FONT_DIRECTORY}/Archivo-Variable.ttf` },
     tags: ["sans-serif", "modern", "editorial", "clean", "product"]
   },
@@ -91,6 +95,10 @@ export const FONT_CATALOG = {
   },
   cormorantGaramond: {
     id: "cormorantGaramond", family: "Cormorant Garamond", aliases: ["cormorant garamond", "cormorantgaramond"], weights: ["regular", "bold"],
+    // The bundled variable file advertises its renderable Fontconfig family
+    // as “Cormorant Garamond Light”. Keep the creator-facing label above,
+    // while asking libass for the family it can actually resolve.
+    familyByWeight: { regular: "Cormorant Garamond Light", bold: "Cormorant Garamond Light" },
     files: { regular: `${FONT_DIRECTORY}/CormorantGaramond-Variable.ttf`, bold: `${FONT_DIRECTORY}/CormorantGaramond-Variable.ttf` },
     tags: ["serif", "luxury", "editorial", "elegant", "fashion"]
   },
@@ -106,6 +114,7 @@ export const FONT_CATALOG = {
   },
   outfit: {
     id: "outfit", family: "Outfit", aliases: ["outfit"], weights: ["regular", "bold"],
+    familyByWeight: { regular: "Outfit Thin", bold: "Outfit Thin" },
     files: { regular: `${FONT_DIRECTORY}/Outfit-Variable.ttf`, bold: `${FONT_DIRECTORY}/Outfit-Variable.ttf` },
     tags: ["sans-serif", "modern", "geometric", "social", "minimal"]
   },

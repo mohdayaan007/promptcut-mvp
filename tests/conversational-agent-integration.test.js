@@ -337,6 +337,110 @@ test("simulated Claude selects typography tools through the project route and re
   assert.ok(captured.some((body) => body.messages.some((message) => typeof message.content === "string" && message.content.includes("currentPlan") && message.content.includes("title-"))), "follow-up requests receive the current persisted title context");
 });
 
+test("simulated Claude uses V2 typography tools for independent layers, a targeted run revision, and undo", async () => {
+  // These deterministic tool responses test the integration contract only;
+  // they deliberately do not make a claim about live-model understanding.
+  const prompts = [
+    "Make this skincare video feel premium and luxurious. Add typography that would suit an expensive beauty brand.",
+    "Make only LOTION bigger, use a different font for it, and leave NIVEA exactly as it is.",
+    "Undo that typography change."
+  ];
+  const captured = [];
+  const project = makeProject("project-agentic-typography-v2");
+  const simulatedFetchFor = ({ prompt, context }) => async (_url, options) => {
+    const body = JSON.parse(options.body);
+    captured.push(body);
+    const hasToolResult = body.messages.some((message) => Array.isArray(message.content) && message.content.some((item) => item.type === "tool_result"));
+    if (hasToolResult) return providerResponse([{ type: "text", text: "Simulated V2 typography edit completed." }], "end_turn");
+
+    const bodyLayer = context.textLayers?.find((layer) => layer.text === "BODY LOTION");
+    const lotion = bodyLayer?.runs?.find((run) => run.text === "LOTION");
+    let operations;
+    if (prompt === prompts[0]) {
+      operations = [
+        {
+          type: "add_text_layer", text: "NIVEA", start: 3, end: 12, font: "instrumentSerif", size: 72, color: "#FFFFFF", weight: "regular",
+          position: "top-center", zIndex: 3,
+          animation: { entrance: { type: "fade", duration: 0.35 }, reveal: { by: "character", interval: 1 } },
+          runs: [{ text: "NIVEA", font: "instrumentSerif", size: 72, color: "#FFFFFF", weight: "regular" }]
+        },
+        {
+          type: "add_text_layer", text: "BODY LOTION", start: 5, end: 14, font: "dmSans", size: 50, color: "#FFFFFF", weight: "regular",
+          x: 0.5, y: 0.86, alignment: "center", zIndex: 2, lineHeight: 1,
+          animation: { entrance: { type: "scale", duration: 0.4 } },
+          runs: [
+            { text: "BODY ", font: "dmSans", size: 50, color: "#FFFFFF", weight: "regular" },
+            { text: "LOTION", font: "cormorantGaramond", size: 68, color: "#64C98B", weight: "bold", letterSpacing: 1.2 }
+          ]
+        },
+        {
+          type: "add_text_layer", text: "RADIANCE\nRITUAL", start: 7, end: 14, font: "instrumentSerif", size: 132, color: "#F8F1E6", weight: "regular",
+          x: 0.5, y: 0.5, alignment: "center", zIndex: 1, lineHeight: 0.9,
+          animation: { entrance: { type: "slide", duration: 0.45, direction: "up", distance: 0.06 } },
+          runs: [{ text: "RADIANCE\nRITUAL", font: "instrumentSerif", size: 132, color: "#F8F1E6", weight: "regular" }]
+        }
+      ];
+    } else if (prompt === prompts[1] && bodyLayer && lotion) {
+      operations = [{ type: "update_text_run", layerId: bodyLayer.layerId, runId: lotion.runId, set: { font: "playfairDisplay", size: 92, color: "#79D69D" } }];
+    } else if (prompt === prompts[2]) {
+      operations = [{ type: "undo_last_edit" }];
+    } else {
+      return providerResponse([{ type: "text", text: "I cannot safely resolve this request." }], "end_turn");
+    }
+    return providerResponse([{ type: "tool_use", id: `sim-v2-${captured.length}`, name: "apply_project_edits", input: { operations } }], "tool_use");
+  };
+  const ledger = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({
+    env: { ...env, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" }, spendingLedger: ledger,
+    sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env: { ...env, CLIPONAUT_PUBLIC_CLAUDE_ENABLED: "true" }, spendingLedger: ledger, fetchImpl: simulatedFetchFor(request) })
+  });
+
+  let current = project;
+  const snapshots = [];
+  for (const prompt of prompts) {
+    const response = await submit(handler, current, prompt);
+    assert.equal(response.status, 200, await response.clone().text());
+    const edit = await response.json();
+    assert.equal(edit.mode, "claude_agent");
+    current = { ...edit.project, revision: current.revision + 1, messages: [...current.messages, { id: `u-v2-${current.revision}`, role: "user", text: prompt }, { id: `a-v2-${current.revision}`, role: "assistant", text: edit.confirmation }] };
+    snapshots.push(structuredClone(current));
+  }
+
+  const initialTitles = snapshots[0].plan.operations.filter((operation) => operation.type === "title");
+  const revisedTitles = snapshots[1].plan.operations.filter((operation) => operation.type === "title");
+  const restoredTitles = snapshots[2].plan.operations.filter((operation) => operation.type === "title");
+  assert.equal(initialTitles.length, 3, "one tool call produces three independently timed layers");
+  assert.equal(new Set(initialTitles.map((title) => title.layerId)).size, 3, "each layer has a stable identity");
+  assert.ok(initialTitles.every((title) => title.runs.every((run) => /^run-/.test(run.runId))), "the server owns stable segment identities");
+  const nivea = initialTitles.find((title) => title.text === "NIVEA");
+  const initialBody = initialTitles.find((title) => title.text === "BODY LOTION");
+  const revisedBody = revisedTitles.find((title) => title.text === "BODY LOTION");
+  assert.deepEqual(nivea.animation.reveal, { by: "character", interval: 1 });
+  assert.equal(nivea.position, "top-center");
+  assert.equal(initialBody.y, 0.86);
+  assert.equal(initialBody.runs[0].color, "#FFFFFF");
+  assert.equal(initialBody.runs[0].font, "dmSans");
+  assert.equal(initialBody.runs[1].color, "#64C98B");
+  assert.equal(initialBody.runs[1].font, "cormorantGaramond");
+  assert.deepEqual(revisedTitles.find((title) => title.text === "NIVEA"), nivea, "targeting LOTION leaves NIVEA byte-for-byte unchanged");
+  assert.deepEqual(revisedBody.runs[0], initialBody.runs[0], "the BODY segment is unchanged");
+  assert.equal(revisedBody.runs[1].runId, initialBody.runs[1].runId);
+  assert.equal(revisedBody.runs[1].font, "playfairDisplay");
+  assert.equal(revisedBody.runs[1].size, 92);
+  assert.deepEqual(restoredTitles, initialTitles, "undo restores the exact prior typography composition");
+  assert.deepEqual(current.timeline, project.timeline, "typography revisions never alter footage or sequencing");
+
+  const initialRequest = captured.find((body) => body.messages.some((message) => typeof message.content === "string" && message.content.endsWith(prompts[0])));
+  const followUpRequest = captured.find((body) => body.messages.some((message) => typeof message.content === "string" && message.content.endsWith(prompts[1])));
+  assert.match(initialRequest.messages.at(-1).content, /typographyFontCatalog/);
+  assert.match(initialRequest.messages.at(-1).content, /instrumentSerif/);
+  assert.match(followUpRequest.messages.at(-1).content, /run-/);
+  const operationSchemas = initialRequest.tools[0].input_schema.properties.operations.items.oneOf;
+  assert.ok(operationSchemas.some((schema) => schema.properties.type.const === "update_text_run"));
+});
+
 test("invalid simulated typography tool calls return no successful edit", async () => {
   const fetchImpl = async (_url, options) => {
     const body = JSON.parse(options.body);

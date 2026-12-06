@@ -8,8 +8,9 @@ import { browserVideoPreflightError } from "@/lib/client/media-preflight";
 import { clearConversationalProjects, loadConversationalProject, removeConversationalProjectSources, saveConversationalProject, saveConversationalProjectWithMedia, saveNewConversationalProject } from "@/lib/client/conversational-project-store";
 import { selectAdditionalVideoFiles, validateLocalVideoProject, videoFileIdentity } from "@/lib/client/video-selection";
 import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions, withCompositionCanvasDimensions } from "@/lib/hyperframes/player-layout";
-import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
+import { FONT_CATALOG } from "@/lib/title-config";
 import { bundledFontFaceCss, CURATED_EDITOR_FONT_IDS, injectBundledFontFaces } from "@/lib/typography/font-preview";
+import { createAgenticTitlePreview } from "@/lib/typography/agentic-title-preview";
 import { normalizeConversationalProjectIdentity } from "@/lib/client/conversational-project-identity";
 
 const MAX_SOURCES = 5;
@@ -53,20 +54,6 @@ function resetPlayer(player) {
   if (!player) return;
   player.setAttribute("srcdoc", "<!doctype html><html><body></body></html>");
   player.removeAttribute("srcdoc");
-}
-
-function escapeText(value) { return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]); }
-
-function titleRunsHtml(title) {
-  const runs = title.runs?.length ? title.runs : [{ text: title.text, font: title.font, size: title.size, color: title.color, weight: title.weight }];
-  return runs.map((run) => {
-    const font = FONT_CATALOG[run.font || title.font];
-    if (!font) throw new Error("This title uses a font that is not available in the editor.");
-    const family = font.familyByWeight?.[run.weight] || font.family;
-    const size = titleFontSize(run.size ?? title.size ?? "medium", 1920);
-    const spacing = Number.isFinite(run.letterSpacing) ? `letter-spacing:${run.letterSpacing}px;` : "";
-    return `<span style="font-family:'${escapeText(family)}';font-size:${size}px;color:${escapeText(run.color || title.color || "#FFFFFF")};font-weight:${run.weight === "bold" ? 700 : 400};${spacing}">${escapeText(run.text)}</span>`;
-  }).join("");
 }
 
 async function requestServerProjectIdentity() {
@@ -167,6 +154,8 @@ export function ConversationalEditor() {
 
   useEffect(() => {
     let active = true;
+    // The package root also exports Node-side render tooling. The generator
+    // subpath is the browser-safe composer used by this client preview.
     Promise.all([import("@hyperframes/core/generators"), import("@hyperframes/player")])
       .then(([core]) => { if (active) setComposer(() => core.generateHyperframesHtml); })
       .catch(() => { if (active) setError("The local HyperFrames preview could not be loaded."); });
@@ -230,26 +219,16 @@ export function ConversationalEditor() {
         return element;
       });
       const titles = checked.operations.filter((operation) => operation.type === "title");
-      const customStyles = titles.map((title, index) => {
-        const id = title.layerId || `legacy-title-${index + 1}`;
-        const positionTop = title.position?.startsWith("top") ? 0.11 : title.position === "upper-third" ? 0.23 : title.position?.startsWith("bottom") ? 0.62 : 0.34;
-        const top = Math.max(0.06, Math.min(0.72, positionTop + (title.offsetY || 0)));
-        return `#${id}{justify-content:center!important;align-items:flex-start!important;padding-top:${Math.round(top * 1920)}px!important}#${id}>div{max-width:86%!important;text-align:${title.alignment || "center"}!important;line-height:1.1!important;white-space:pre-line!important;text-shadow:0 2px 12px rgba(0,0,0,.62)!important}`;
-      }).join("\n");
-      for (const [index, title] of titles.entries()) {
-        const font = FONT_CATALOG[title.font];
-        if (!font) throw new Error(`Font ${title.font} is not registered.`);
-        elements.push({
-          id: title.layerId || `legacy-title-${index + 1}`, type: "text", name: "title", content: titleRunsHtml(title),
-          startTime: title.start, duration: title.end - title.start, zIndex: 10 + index, x: 0, y: 0,
-          fontFamily: font.familyByWeight?.[title.weight] || font.family, fontSize: titleFontSize(title.size, 1920),
-          fontWeight: title.weight === "bold" ? 700 : 400, color: title.color, textShadow: true, textOutline: false
-        });
-      }
       const firstSource = project.sources[0];
       const aspect = firstSource.width / firstSource.height;
       const resolution = aspect > 1.15 ? "landscape" : aspect < 0.87 ? "portrait" : "square";
-      const generatedHtml = injectBundledFontFaces(composer(elements, cursor, { compositionId: `conversation-${project.id}-${project.revision}`, resolution, includeStyles: true, includeScripts: true, styles: customStyles }), [...new Set(titles.flatMap((title) => [title.font, ...(title.runs || []).map((run) => run.font)].filter(Boolean)))]);
+      const canvas = resolution === "landscape" ? { width: 1920, height: 1080 } : resolution === "square" ? { width: 1080, height: 1080 } : { width: 1080, height: 1920 };
+      const titlePreview = createAgenticTitlePreview(titles, canvas);
+      elements.push(...titlePreview.elements);
+      const generatedHtml = injectBundledFontFaces(composer(elements, cursor, {
+        compositionId: `conversation-${project.id}-${project.revision}`, resolution, includeStyles: true, includeScripts: true,
+        styles: titlePreview.styles, keyframes: titlePreview.keyframes
+      }), titlePreview.fontIds);
       const dimensions = canvasDimensionsFromCompositionHtml(generatedHtml);
       const html = withCompositionCanvasDimensions(generatedHtml, dimensions);
       reassertPlayerCanvasDimensions(player, dimensions);
@@ -438,7 +417,14 @@ export function ConversationalEditor() {
     const beforeTitles = project.plan.operations.filter((operation) => operation.type === "title").map((operation) => structuredClone(operation));
     const operations = [...project.plan.operations];
     const title = operations[titleIndex];
-    operations[titleIndex] = { ...title, font, runs: (title.runs || [{ text: title.text }]).map((run) => ({ ...run, font })) };
+    // This control changes the layer's primary typeface without flattening a
+    // deliberate word/character pairing. Runs that matched the old layer font
+    // remain the primary treatment; independently styled runs stay untouched.
+    operations[titleIndex] = {
+      ...title,
+      font,
+      runs: (title.runs || [{ text: title.text }]).map((run) => ({ ...run, font: run.font === title.font ? font : run.font }))
+    };
     try {
       const plan = validateEditPlan({ ...project.plan, operations }, { sourceCatalog: projectSourceCatalog(project) });
       const editHistory = [...(project.editHistory || []), { type: "typography", layerId, beforeTitles, afterTitles: plan.operations.filter((operation) => operation.type === "title"), at: new Date().toISOString() }].slice(-30);

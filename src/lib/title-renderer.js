@@ -1,13 +1,7 @@
 import path from "path";
 import { writeFile } from "fs/promises";
 import { FONT_CATALOG, assColor, titleFontDirectory, titleFontSize } from "@/lib/title-config";
-
-const ASS_ALIGNMENTS = {
-  "bottom-left": 1, "bottom-center": 2, "bottom-right": 3,
-  "center-left": 4, center: 5, "center-right": 6,
-  "top-left": 7, "top-center": 8, "top-right": 9,
-  "upper-third": 8
-};
+import { titleEntrance, titleLayout, titleLineHeight, titleRevealedRuns, titleRevealStages, titleTextCase } from "@/lib/typography/agentic-title-model";
 
 function escapeAssText(value = "") {
   // Never permit ASS override blocks or line-level control syntax from user text.
@@ -21,10 +15,11 @@ function escapeAssFont(value = "") {
   return String(value).replace(/[\\{}]/g, "");
 }
 
-function positionForTitle(position, width, height) {
-  const horizontal = position.endsWith("left") ? width * 0.1 : position.endsWith("right") ? width * 0.9 : width / 2;
-  const vertical = position === "upper-third" ? height * 0.22 : position.startsWith("top") ? height * 0.13 : position.startsWith("bottom") ? height * 0.84 : height / 2;
-  return { alignment: ASS_ALIGNMENTS[position], x: Math.round(horizontal), y: Math.round(vertical) };
+function positionForTitle(title, width, height) {
+  const layout = titleLayout(title);
+  const vertical = layout.vertical === "top" ? 7 : layout.vertical === "bottom" ? 1 : 4;
+  const horizontal = layout.horizontal === "left" ? 0 : layout.horizontal === "right" ? 2 : 1;
+  return { alignment: vertical + horizontal, x: Math.round(layout.x * width), y: Math.round(layout.y * height), layout };
 }
 
 function assTimestamp(seconds) {
@@ -49,18 +44,6 @@ function safeReadabilityOverrides(readability) {
   // Server-owned values only. This remains intentionally understated rather
   // than introducing a title-card or a heavy universal shadow.
   return `\\bord${outline}\\shad${shadow}${outlineColorOverride}`;
-}
-
-// B2B keeps canonical title text untouched in the plan, then applies a bounded
-// reference-derived presentation case only while generating safe ASS text.
-function renderTextCase(value, caseStyle) {
-  const text = String(value);
-  if (caseStyle === "uppercase") return text.toUpperCase();
-  if (caseStyle === "lowercase") return text.toLowerCase();
-  if (caseStyle === "title_case") {
-    return text.toLowerCase().replace(/(^|[\s\-–—])([^\s\-–—])/g, (_, prefix, character) => `${prefix}${character.toUpperCase()}`);
-  }
-  return text;
 }
 
 function wrapHeroText(value, width, height) {
@@ -94,7 +77,55 @@ function titleRunSize(run, width, height, presentation, renderedText) {
 function runOverrides(run, width, height, readability, presentation, renderedText) {
   const font = FONT_CATALOG[run.font];
   const family = font.familyByWeight?.[run.weight] || font.family;
-  return `{${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${titleRunSize(run, width, height, presentation, renderedText)}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}}`;
+  const tracking = Number.isFinite(run.letterSpacing) && run.letterSpacing ? `\\fsp${run.letterSpacing}` : "";
+  // Every hidden fragment explicitly resets alpha when it becomes visible in
+  // the next snapshot. This keeps preserved whitespace in the layout while
+  // preventing preview-only reveal effects.
+  const alpha = run.visible === false ? "\\alpha&HFF&" : "";
+  return `{${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${titleRunSize(run, width, height, presentation, renderedText)}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
+}
+
+function renderedFragments(title, visibleUnits, width, height) {
+  return titleRevealedRuns(title, visibleUnits).flatMap((run) => {
+    const cased = titleTextCase(run.text, title.renderCaseStyle);
+    const text = title.presentation === "hero_display" ? wrapHeroText(cased, width, height) : cased;
+    return text ? [{ ...run, text }] : [];
+  });
+}
+
+function splitFragmentsIntoLines(fragments) {
+  const lines = [[]];
+  for (const fragment of fragments) {
+    const parts = String(fragment.text).split(/(\r?\n)/);
+    for (const part of parts) {
+      if (/^\r?\n$/.test(part)) lines.push([]);
+      else if (part) lines.at(-1).push({ ...fragment, text: part });
+    }
+  }
+  return lines;
+}
+
+function lineY(title, lineIndex, lineFragments, width, height, baseY, layout) {
+  const lineCount = lineFragments.length;
+  if (lineCount < 2) return baseY;
+  // One title has one typographic rhythm: determine all line advances from
+  // the largest run in the layer rather than allowing mixed-size lines to
+  // overlap or drift apart.
+  const largest = Math.max(...lineFragments.flat().map((run) => titleRunSize(run, width, height, title.presentation, run.text)), 12);
+  const advance = Math.round(largest * titleLineHeight(title));
+  if (layout.vertical === "top") return baseY + lineIndex * advance;
+  if (layout.vertical === "bottom") return baseY - (lineCount - 1 - lineIndex) * advance;
+  return baseY + Math.round((lineIndex - (lineCount - 1) / 2) * advance);
+}
+
+function entranceTags(title, stageIndex, x, y, height) {
+  const entrance = stageIndex === 0 ? titleEntrance(title) : null;
+  if (!entrance) return `\\pos(${x},${y})`;
+  const duration = Math.round(entrance.duration * 1000);
+  if (entrance.type === "fade") return `\\pos(${x},${y})\\fad(${duration},0)`;
+  if (entrance.type === "scale") return `\\pos(${x},${y})\\fad(${duration},0)\\fscx84\\fscy84\\t(0,${duration},\\fscx100\\fscy100)`;
+  const startY = Math.round(y + (entrance.direction === "up" ? 1 : -1) * entrance.distance * height);
+  return `\\move(${x},${startY},${x},${y},0,${duration})\\fad(${duration},0)`;
 }
 
 export function buildAssDocument(titles, { width, height }) {
@@ -113,14 +144,18 @@ export function buildAssDocument(titles, { width, height }) {
     "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text"
   ];
 
-  for (const title of titles) {
-    const { alignment, x, y } = positionForTitle(title.position, width, height);
-    const text = title.runs.map((run) => {
-      const cased = renderTextCase(run.text, title.renderCaseStyle);
-      const rendered = title.presentation === "hero_display" ? wrapHeroText(cased, width, height) : cased;
-      return `${runOverrides(run, width, height, title.readability, title.presentation, rendered)}${escapeAssText(rendered)}`;
-    }).join("");
-    lines.push(`Dialogue: 0,${assTimestamp(title.start)},${assTimestamp(title.end)},Default,,0,0,0,,{\\an${alignment}\\pos(${x},${y})}${text}`);
+  for (const [titleIndex, title] of titles.entries()) {
+    const { alignment, x, y, layout } = positionForTitle(title, width, height);
+    const layer = Number.isInteger(title.zIndex) ? title.zIndex : titleIndex;
+    for (const [stageIndex, stage] of titleRevealStages(title).entries()) {
+      const fragments = renderedFragments(title, stage.visibleUnits, width, height);
+      const lineFragments = splitFragmentsIntoLines(fragments);
+      for (const [lineIndex, fragmentsForLine] of lineFragments.entries()) {
+        const yForLine = lineY(title, lineIndex, lineFragments, width, height, y, layout);
+        const text = fragmentsForLine.map((run) => `${runOverrides(run, width, height, title.readability, title.presentation, run.text)}${escapeAssText(run.text)}`).join("");
+        lines.push(`Dialogue: ${layer},${assTimestamp(stage.start)},${assTimestamp(stage.end)},Default,,0,0,0,,{\\an${alignment}${entranceTags(title, stageIndex, x, yForLine, height)}}${text}`);
+      }
+    }
   }
   return `${lines.join("\n")}\n`;
 }

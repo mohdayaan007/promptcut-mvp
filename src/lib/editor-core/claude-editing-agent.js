@@ -108,8 +108,9 @@ function validateProjectToolCall(call, schemas) {
     move_before: ["type", "sourceId", "beforeSourceId"],
     move_after: ["type", "sourceId", "afterSourceId"],
     undo_last_move: ["type"],
-    add_text_layer: ["type", "text", "start", "end", "font", "size", "color", "weight", "position", "alignment", "offsetY", "letterSpacing", "runs"],
+    add_text_layer: ["type", "text", "start", "end", "font", "size", "color", "weight", "position", "x", "y", "zIndex", "alignment", "offsetY", "lineHeight", "letterSpacing", "runs", "animation"],
     update_text_layer: ["type", "layerId", "set"],
+    update_text_run: ["type", "layerId", "runId", "set"],
     undo_last_edit: ["type"]
   };
   for (const operation of call.input.operations) {
@@ -154,7 +155,7 @@ export async function runClaudeProjectEditingAgent({ prompt, context, tools, own
     const body = {
       model: config.model,
       max_tokens: PROJECT_AGENT_LIMITS.maxTokensPerResponse,
-      system: "You are Cliponaut's project-scoped conversational editor. Interpret colloquial instructions using the authoritative current project, recent conversation, selected textLayerId, and textLayers. Use apply_project_edits for every change. Supported edits include trim_start, move_before, move_after, undo_last_move, add_text_layer, update_text_layer, and undo_last_edit. Create a timed title with add_text_layer and a stable server-generated ID; update a selected or contextually referenced existing layer with update_text_layer. For individual word styling, provide runs whose text concatenates exactly to the original title, preserving unaffected runs. Use registered font IDs, exact requested timing, bounded styles, and don't modify footage while styling text. Use undo_last_edit for contextual undo and preserve all unrelated title, clip, and trim state. Resolve ordinals against current timeline position and filenames against stable source IDs. Ask if genuinely ambiguous. Never claim a change unless the tool result confirms it; reject unsupported requests.",
+      system: "You are Cliponaut's project-scoped conversational editor. Interpret colloquial instructions using the authoritative current project, recent conversation, selected textLayerId, textLayers, and typographyFontCatalog. Use apply_project_edits for every change. Supported edits include trim_start, move_before, move_after, undo_last_move, add_text_layer, update_text_layer, update_text_run, and undo_last_edit. Create a timed title with a stable server-generated layerId and runIds. Choose professional pairings only from typographyFontCatalog; use placement presets or normalized x/y, zIndex, alignment, lineHeight, tracking, and the reusable animation.entrance / animation.reveal fields when useful. A character reveal uses reveal.by=character and its interval; a word reveal uses reveal.by=word. Update a selected or contextually referenced existing layer with update_text_layer; when replacing its complete runs, echo every stable runId supplied in context. For only one word or character segment, use its stable runId with update_text_run so unrelated runs and layers remain untouched. Rich runs must concatenate exactly to the original title text. Use exact requested timing, bounded styles, and don't modify footage while styling text. Use undo_last_edit for contextual undo and preserve all unrelated title, clip, and trim state. Resolve ordinals against current timeline position and filenames against stable source IDs. Ask if genuinely ambiguous. Never claim a change unless the tool result confirms it; reject unsupported requests.",
       tools: schemas,
       messages
     };

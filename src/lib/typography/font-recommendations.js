@@ -45,16 +45,19 @@ export function recommendTypographyFonts(description, { limit = 4 } = {}) {
   for (const word of words) for (const tag of INTENT_ALIASES[word] || []) intents.add(tag);
   const safeLimit = Number.isInteger(limit) ? Math.max(0, Math.min(limit, 12)) : 4;
   return Object.values(FONT_CATALOG)
-    .map((font) => {
+    .map((font, priority) => {
       const matched = font.tags.filter((tag) => {
         const parts = tag.split(/[^a-z0-9]+/).filter(Boolean);
         return intents.has(tag) || parts.every((part) => intents.has(part));
       });
-      return { fontId: font.id, family: font.family, matched, score: matched.length };
+      return { fontId: font.id, family: font.family, matched, score: matched.length, priority };
     })
     .filter((candidate) => candidate.score > 0)
-    .sort((a, b) => b.score - a.score || a.family.localeCompare(b.family))
-    .slice(0, safeLimit);
+    // Catalog order is intentional creative direction. Preserve it for equal
+    // matches instead of letting an alphabetic family name decide the pairing.
+    .sort((a, b) => b.score - a.score || a.priority - b.priority)
+    .slice(0, safeLimit)
+    .map(({ priority, ...candidate }) => candidate);
 }
 
 /** Return an installed exact family if named, even when no "font" word appears. */

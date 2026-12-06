@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { generateHyperframesHtml } from "@hyperframes/core/generators";
 import { canvasDimensionsFromCompositionHtml, reassertPlayerCanvasDimensions, withCompositionCanvasDimensions } from "../src/lib/hyperframes/player-layout.js";
+
+async function loadComposer() {
+  // HyperFrames intentionally publishes an ESM-only export. Loading it inside
+  // the test avoids tsx's CommonJS transform while matching the editor's
+  // browser-side dynamic import.
+  return (await import("@hyperframes/core")).generateHyperframesHtml;
+}
 
 test("composition dimensions preserve the actual canvas aspect ratio", () => {
   assert.deepEqual(canvasDimensionsFromCompositionHtml('<main data-width="720" data-height="1280"></main>'), { width: 720, height: 1280 });
@@ -11,7 +17,8 @@ test("composition dimensions preserve the actual canvas aspect ratio", () => {
   assert.deepEqual(canvasDimensionsFromCompositionHtml("<main></main>"), { width: 1080, height: 1920 });
 });
 
-test("HyperFrames resolution metadata keeps the player canvas aligned with its generated composition", () => {
+test("HyperFrames resolution metadata keeps the player canvas aligned with its generated composition", async () => {
+  const generateHyperframesHtml = await loadComposer();
   for (const [resolution, expected] of Object.entries({
     landscape: { width: 1920, height: 1080 },
     portrait: { width: 1080, height: 1920 },
@@ -22,7 +29,8 @@ test("HyperFrames resolution metadata keeps the player canvas aligned with its g
   }
 });
 
-test("srcdoc composition root exposes dimensions that HyperFrames Player probes", () => {
+test("srcdoc composition root exposes dimensions that HyperFrames Player probes", async () => {
+  const generateHyperframesHtml = await loadComposer();
   const generated = generateHyperframesHtml([], 1, { resolution: "portrait", includeStyles: true, includeScripts: false });
   assert.match(generated, /<html data-composition-id=/);
   assert.doesNotMatch(generated, /<html[^>]+data-width=/);
