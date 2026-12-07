@@ -19,6 +19,10 @@ export const FONT_CATALOG = {
   },
   bodoniModa: {
     id: "bodoniModa", family: "Bodoni Moda", aliases: ["bodoni moda", "bodonimoda"], weights: ["regular", "bold"], variable: true,
+    // libass exposes this variable face at a materially smaller cap height
+    // than Chromium does for the same CSS pixel size. These calibrated values
+    // preserve the saved browser size rather than changing creator data.
+    assScale: { x: 140, y: 150 },
     files: { regular: `${FONT_DIRECTORY}/BodoniModa-Variable.ttf`, bold: `${FONT_DIRECTORY}/BodoniModa-Variable.ttf` },
     tags: ["serif", "editorial", "elegant", "luxury", "fashion", "display"]
   },

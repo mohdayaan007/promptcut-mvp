@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createServer } from "node:http";
 import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { chromium } from "@playwright/test";
 import { createConversationalProjectTools } from "../src/lib/editor-core/conversational-agent-tools.js";
 import { validateConversationPlan } from "../src/lib/editor-core/conversation-state.js";
 import { executeEditPlan } from "../src/lib/editor-core/edit-executor.js";
 import { probeVideoFile } from "../src/lib/media/media-probe.js";
 import { buildAssDocument } from "../src/lib/title-renderer.js";
 import { createAgenticTitlePreview } from "../src/lib/typography/agentic-title-preview.js";
+import { injectBundledFontFaces } from "../src/lib/typography/font-preview.js";
 import { TitleLayoutError, titleLayoutPlan } from "../src/lib/typography/agentic-title-layout.js";
 import { titleRevealStages } from "../src/lib/typography/agentic-title-model.js";
 
@@ -254,6 +257,112 @@ async function saveEvidenceFrames(output, evidenceDirectory, samples) {
   }
 }
 
+function parityTitle() {
+  return {
+    type: "title", layerId: "title-parity-nivea-12345678", text: "NIVEA", start: 3, end: 7,
+    font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular", position: "top-center", zIndex: 3,
+    animation: { reveal: { by: "character", interval: 1 } },
+    runs: [{ runId: "run-parity-nivea-12345678", text: "NIVEA", font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular" }]
+  };
+}
+
+async function browserPreviewFrame(root, title, seconds, label) {
+  const preview = createAgenticTitlePreview([title], { width: 1080, height: 1920 });
+  const stageIndex = titleRevealStages(title).findIndex((stage) => seconds >= stage.start && seconds < stage.end);
+  assert.ok(stageIndex >= 0, `no preview stage is active at ${seconds}s`);
+  const suffix = stageIndex ? `-reveal-${stageIndex}` : "";
+  const element = preview.elements.find((candidate) => candidate.id === `${title.layerId}${suffix}`);
+  assert.ok(element, `missing preview element for ${seconds}s`);
+  const { generateHyperframesHtml } = await import("@hyperframes/core");
+  let html = generateHyperframesHtml([{ ...element, startTime: 0, duration: 1 }], 1, {
+    resolution: "portrait", includeStyles: true, includeScripts: false,
+    styles: `html,body{margin:0!important;width:1080px!important;height:1920px!important;overflow:hidden!important;background:#808080!important;}\n${preview.styles}`,
+    keyframes: {}
+  });
+  // Serve the generated document and the exact app-owned font bytes from one
+  // local origin, matching the browser preview's font loading contract.
+  html = injectBundledFontFaces(html, preview.fontIds);
+  const documentPath = path.join(root, `${label}-browser.html`);
+  const imagePath = path.join(root, `${label}-browser.png`);
+  await writeFile(documentPath, html, "utf8");
+  if (process.env.TITLE_PARITY_EVIDENCE_DIRECTORY) {
+    await mkdir(process.env.TITLE_PARITY_EVIDENCE_DIRECTORY, { recursive: true });
+    await copyFile(documentPath, path.join(process.env.TITLE_PARITY_EVIDENCE_DIRECTORY, `${label}-browser.html`));
+  }
+  const server = createServer(async (request, response) => {
+    const pathname = new URL(request.url || "/", "http://127.0.0.1").pathname;
+    if (pathname === "/preview.html") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(html);
+      return;
+    }
+    if (pathname.startsWith("/fonts/")) {
+      const filename = path.basename(decodeURIComponent(pathname));
+      try {
+        response.writeHead(200, { "content-type": "font/ttf", "cache-control": "no-store" });
+        response.end(await readFile(path.join(process.cwd(), "public", "fonts", filename)));
+      } catch { response.writeHead(404); response.end(); }
+      return;
+    }
+    response.writeHead(404); response.end();
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  const { port } = server.address();
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || "/usr/bin/chromium", headless: true, args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1 });
+    await page.goto(`http://127.0.0.1:${port}/preview.html`, { waitUntil: "load" });
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await page.addStyleTag({ content: "#stage{background-color:#808080!important;}" });
+    await page.screenshot({ path: imagePath });
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+  return imagePath;
+}
+
+async function imageFrame(file, width, height) {
+  const { stdout } = await run("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { encoding: "buffer", maxBuffer: width * height * 4 });
+  return Buffer.from(stdout);
+}
+
+function titleAppearance(frame, { width, height }) {
+  let filledPixels = 0;
+  let shadowPixels = 0;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < Math.floor(height * 0.3); y += 1) for (let x = 0; x < width; x += 1) {
+    const offset = (y * width + x) * 3;
+    const red = frame[offset];
+    const green = frame[offset + 1];
+    const blue = frame[offset + 2];
+    if (red > 220 && green > 220 && blue > 220) {
+      filledPixels += 1;
+      minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+    }
+    if (red < 112 && green < 112 && blue < 112) shadowPixels += 1;
+  }
+  assert.ok(maxX >= minX && maxY >= minY, "expected a filled white title");
+  return { filledPixels, shadowPixels, width: maxX - minX + 1, height: maxY - minY + 1, minX, minY, maxX, maxY };
+}
+
+function assertSimilarTitleAppearance(browserFrame, exportedFrame, dimensions, seconds) {
+  const browser = titleAppearance(browserFrame, dimensions);
+  const exported = titleAppearance(exportedFrame, dimensions);
+  for (const key of ["filledPixels", "width", "height"]) {
+    const ratio = exported[key] / browser[key];
+    assert.ok(ratio > 0.5 && ratio < 1.45, `${seconds}s ${key} diverged between browser (${browser[key]}) and export (${exported[key]})`);
+  }
+  assert.ok(browser.shadowPixels > 25, `${seconds}s browser reference includes the shared shadow`);
+  assert.ok(exported.shadowPixels > 25, `${seconds}s export includes the shared shadow`);
+  const shadowRatio = exported.shadowPixels / browser.shadowPixels;
+  assert.ok(shadowRatio > 0.5 && shadowRatio < 2, `${seconds}s shadow footprint diverged between browser (${browser.shadowPixels}) and export (${exported.shadowPixels})`);
+  return { browser, exported };
+}
+
 test("V2 title data produces matching HyperFrames stages and ASS stages", async () => {
   const project = await createTypographyProject();
   const titles = titlesOf(project);
@@ -286,12 +395,63 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   assert.match(html, /data-hf-id="run-title-/);
 
   const ass = buildAssDocument(titles, { width: 540, height: 960 });
-  assert.match(ass, /Dialogue: 3,0:00:03\.00,0:00:04\.00/);
-  assert.match(ass, /Dialogue: 3,0:00:07\.00,0:00:12\.00/);
+  assert.match(ass, /Dialogue: 6,0:00:03\.00,0:00:04\.00/);
+  assert.match(ass, /Dialogue: 7,0:00:07\.00,0:00:12\.00/);
   assert.match(ass, /\\an8\\pos\(270,125\)\\fad\(350,0\)/);
   assert.match(ass, /\\alpha&HFF&/);
+  assert.match(ass, /\\1a&HFF&\\3a&HFF&\\4c&H000000&\\4a&H8C&\\bord1\\yshad2\\blur4/);
+  assert.match(ass, /\\bord0\\shad0\\fn/);
+  assert.match(ass, /\\fnPlayfair Display\\fs92\\c/, "fonts without a calibration retain their saved size");
   assert.match(ass, /\\an8\\pos\(270,826\).*\\fsp1\.2/);
-  assert.equal((ass.match(/\\move\(270,\d+,270,\d+,0,450\)\\fad\(450,0\)/g) || []).length, 2, "both editorial lines share the reusable slide entrance");
+  assert.equal((ass.match(/\\move\(270,\d+,270,\d+,0,450\)\\fad\(450,0\)/g) || []).length, 4, "both editorial lines carry matching foreground and shadow entrances");
+});
+
+test("Bodoni Moda browser preview and FFmpeg export retain filled glyphs, shadow, placement, and character reveal stages", { timeout: 120_000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cliponaut-title-parity-"));
+  const evidenceDirectory = process.env.TITLE_PARITY_EVIDENCE_DIRECTORY;
+  try {
+    const title = parityTitle();
+    assert.match(buildAssDocument([title], { width: 1080, height: 1920 }), /\\fnBodoni Moda\\fs192\\fscx140\\fscy150/, "the exporter retains the selected bundled Bodoni Moda face and its calibrated renderer scale");
+    const source = path.join(root, "portrait-reference.mp4");
+    await run("ffmpeg", [
+      "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=1080x1920:r=30",
+      "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-t", "7", "-shortest",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", source
+    ]);
+    const media = await probeVideoFile(source);
+    const sourceCatalog = [{ sourceId: "source-1", index: 0, ordinal: 1, filename: "portrait-reference.mp4", duration: media.duration, width: media.width, height: media.height, hasAudio: media.hasAudio }];
+    const plan = { version: "2", operations: [
+      { type: "sequence", clips: [{ sourceId: "source-1", start: 0, end: 7 }] },
+      title
+    ] };
+    const output = await executeEditPlan({ inputPaths: [source], media: [media], sourceCatalog, plan, tempDirectory: root });
+    const dimensions = await outputDimensions(output);
+    assert.deepEqual(dimensions, { width: 1080, height: 1920 });
+
+    const evidence = {};
+    for (const [label, seconds] of [["03-5", 3.5], ["04-0", 4], ["06-0", 6]]) {
+      const browserImage = await browserPreviewFrame(root, title, seconds, label);
+      const exportedImage = path.join(root, `${label}-export.png`);
+      await run("ffmpeg", ["-v", "error", "-y", "-i", output, "-ss", String(seconds), "-frames:v", "1", exportedImage]);
+      if (evidenceDirectory) {
+        await mkdir(evidenceDirectory, { recursive: true });
+        await copyFile(browserImage, path.join(evidenceDirectory, `${label}-browser.png`));
+        await copyFile(exportedImage, path.join(evidenceDirectory, `${label}-export.png`));
+      }
+      evidence[label] = assertSimilarTitleAppearance(
+        await imageFrame(browserImage, dimensions.width, dimensions.height),
+        await imageFrame(exportedImage, dimensions.width, dimensions.height),
+        dimensions,
+        seconds
+      );
+    }
+    assert.ok(evidence["04-0"].browser.filledPixels > evidence["03-5"].browser.filledPixels, "the browser reference reveals a second character at 4 seconds");
+    assert.ok(evidence["06-0"].exported.filledPixels > evidence["04-0"].exported.filledPixels, "the exported title continues its character reveal at 6 seconds");
+    if (evidenceDirectory) {
+      await copyFile(output, path.join(evidenceDirectory, "nivea-parity.mp4"));
+      await writeFile(path.join(evidenceDirectory, "metrics.json"), JSON.stringify({ dimensions, evidence }, null, 2));
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("validated conversational V2 titles render through the real FFmpeg export path", { timeout: 90_000 }, async () => {

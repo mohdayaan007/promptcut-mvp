@@ -3,6 +3,7 @@ import { writeFile } from "fs/promises";
 import { FONT_CATALOG, assColor, titleFontDirectory } from "@/lib/title-config";
 import { titleEntrance, titleRevealStages } from "@/lib/typography/agentic-title-model";
 import { titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
+import { defaultTitleAssForegroundOverrides, defaultTitleAssShadowOverrides } from "@/lib/typography/title-appearance";
 
 function escapeAssText(value = "") {
   // Never permit ASS override blocks or line-level control syntax from user text.
@@ -40,15 +41,32 @@ function safeReadabilityOverrides(readability) {
   return `\\bord${outline}\\shad${shadow}${outlineColorOverride}`;
 }
 
+function assFontScaleOverrides(font) {
+  const x = Number(font.assScale?.x);
+  const y = Number(font.assScale?.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x <= 0 || y <= 0) return "";
+  return `\\fscx${Math.round(x)}\\fscy${Math.round(y)}`;
+}
+
 function runOverrides(run, readability) {
   const font = FONT_CATALOG[run.font];
   const family = font.familyByWeight?.[run.weight] || font.family;
+  const scale = assFontScaleOverrides(font);
   const tracking = Number.isFinite(run.letterSpacing) && run.letterSpacing ? `\\fsp${run.letterSpacing}` : "";
   // Every hidden fragment explicitly resets alpha when it becomes visible in
   // the next snapshot. This keeps preserved whitespace in the layout while
   // preventing preview-only reveal effects.
   const alpha = run.visible === false ? "\\alpha&HFF&" : "";
-  return `{${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${run.size}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
+  return `{${defaultTitleAssForegroundOverrides()}${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${run.size}${scale}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
+}
+
+function shadowRunOverrides(run) {
+  const font = FONT_CATALOG[run.font];
+  const family = font.familyByWeight?.[run.weight] || font.family;
+  const scale = assFontScaleOverrides(font);
+  const tracking = Number.isFinite(run.letterSpacing) && run.letterSpacing ? `\\fsp${run.letterSpacing}` : "";
+  const alpha = run.visible === false ? "\\alpha&HFF&" : "";
+  return `{${defaultTitleAssShadowOverrides()}\\fn${escapeAssFont(family)}\\fs${run.size}${scale}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
 }
 
 function entranceTags(title, stageIndex, x, y, height) {
@@ -71,7 +89,7 @@ export function buildAssDocument(titles, { width, height }) {
     "",
     "[V4+ Styles]",
     "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
-    "Style: Default,Inter,48,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1",
+    "Style: Default,Inter,48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,20,20,20,1",
     "",
     "[Events]",
     "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text"
@@ -84,8 +102,13 @@ export function buildAssDocument(titles, { width, height }) {
       const x = Math.round(layoutPlan.layout.x * width);
       for (const line of layoutPlan.lines) {
         const y = layoutPlan.boxTop + line.offset;
+        const shadowText = line.fragments.map((run) => `${shadowRunOverrides(run)}${escapeAssText(run.text)}`).join("");
         const text = line.fragments.map((run) => `${runOverrides(run, title.readability)}${escapeAssText(run.text)}`).join("");
-        lines.push(`Dialogue: ${layer},${assTimestamp(stage.start)},${assTimestamp(stage.end)},Default,,0,0,0,,{\\an${layoutPlan.layout.horizontal === "left" ? 7 : layoutPlan.layout.horizontal === "right" ? 9 : 8}${entranceTags(title, stageIndex, x, y, height)}}${text}`);
+        const placement = `{\\an${layoutPlan.layout.horizontal === "left" ? 7 : layoutPlan.layout.horizontal === "right" ? 9 : 8}${entranceTags(title, stageIndex, x, y, height)}}`;
+        // A second dialogue keeps the soft shadow below the actual glyphs,
+        // matching CSS text-shadow without turning the title into an outline.
+        lines.push(`Dialogue: ${layer * 2},${assTimestamp(stage.start)},${assTimestamp(stage.end)},Default,,0,0,0,,${placement}${shadowText}`);
+        lines.push(`Dialogue: ${layer * 2 + 1},${assTimestamp(stage.start)},${assTimestamp(stage.end)},Default,,0,0,0,,${placement}${text}`);
       }
     }
   }

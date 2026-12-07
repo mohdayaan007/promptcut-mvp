@@ -836,7 +836,7 @@ test("B2B Stage 4 derives a bounded reference-inspired hero display without alte
   const document = buildAssDocument([hero], { width: 854, height: 480 });
   assert.match(document, /\\an8\\pos\(427,106\)/, "hero placement is safely in the upper third");
   assert.match(document, /\\fnBarlow Condensed ExtraBold\\fs67\\c&H00FFFFFF&\\b1\}THE JOURNEY BEGINS/, "hero scale is materially stronger than the 48px large preset without a heavy event outline");
-  assert.doesNotMatch(document, /\\bord/);
+  assert.match(document, /\\bord0\\shad0\\fnBarlow Condensed ExtraBold/, "the visible hero glyph remains outline-free; the separate shadow mask is transparent");
   const ordinary = buildAssDocument([{ ...requested, runs: [{ text: requested.text, font: "instrumentSerif", size: "medium", color: "#FFFFFF", weight: "regular" }] }], { width: 854, height: 480 });
   assert.match(ordinary, /\\an5\\pos\(427,240\).*\\fs34/);
   assert.doesNotMatch(ordinary, /upper-third|\\fs67/);

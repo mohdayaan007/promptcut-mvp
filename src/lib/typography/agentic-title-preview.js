@@ -1,6 +1,7 @@
 import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
 import { titleEntrance, titleRevealStages } from "@/lib/typography/agentic-title-model";
 import { titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
+import { defaultTitleCssShadow } from "@/lib/typography/title-appearance";
 
 function escapeText(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
@@ -38,7 +39,7 @@ function titleStyle(id, layoutPlan, hiddenSelectors, zIndex) {
   const translateX = layoutPlan.layout.horizontal === "left" ? "0" : layoutPlan.layout.horizontal === "right" ? "-100%" : "-50%";
   const left = styleNumber(layoutPlan.layout.x * 100);
   const hidden = hiddenSelectors.map((selector) => `#${id}>div span[data-hf-id="${selector}"]{visibility:hidden!important}`).join("");
-  return `#${id}{z-index:${zIndex}!important}#${id}>div{position:absolute!important;left:${left}%!important;top:${layoutPlan.boxTop}px!important;width:${layoutPlan.availableWidth}px!important;max-width:none!important;overflow:visible!important;overflow-wrap:normal!important;word-break:normal!important;text-align:${layoutPlan.layout.alignment}!important;transform:translateX(${translateX})!important;text-shadow:0 2px 12px rgba(0,0,0,.62)!important}#${id}>div .agentic-title-layout{position:relative!important;height:${layoutPlan.blockHeight}px!important;width:100%!important}#${id}>div .agentic-title-line{box-sizing:border-box!important;display:block!important;left:0!important;position:absolute!important;width:100%!important;white-space:pre!important;overflow:visible!important}${hidden}`;
+  return `#${id}{z-index:${zIndex}!important}#${id}>div{position:absolute!important;left:${left}%!important;top:${layoutPlan.boxTop}px!important;width:${layoutPlan.availableWidth}px!important;max-width:none!important;overflow:visible!important;overflow-wrap:normal!important;word-break:normal!important;text-align:${layoutPlan.layout.alignment}!important;transform:translateX(${translateX})!important;text-shadow:${defaultTitleCssShadow()}!important}#${id}>div .agentic-title-layout{position:relative!important;height:${layoutPlan.blockHeight}px!important;width:100%!important}#${id}>div .agentic-title-line{box-sizing:border-box!important;display:block!important;left:0!important;position:absolute!important;width:100%!important;white-space:pre!important;overflow:visible!important}${hidden}`;
 }
 
 function entranceKeyframes(title, height) {
