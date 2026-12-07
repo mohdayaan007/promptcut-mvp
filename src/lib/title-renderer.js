@@ -41,18 +41,31 @@ function safeReadabilityOverrides(readability) {
   return `\\bord${outline}\\shad${shadow}${outlineColorOverride}`;
 }
 
-function assFontScaleOverrides(font) {
+function assFontScaleOverrides(font, entrance) {
   const x = Number(font.assScale?.x);
   const y = Number(font.assScale?.y);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x <= 0 || y <= 0) return "";
-  return `\\fscx${Math.round(x)}\\fscy${Math.round(y)}`;
+  const scaleX = Number.isFinite(x) && x > 0 ? Math.round(x) : 100;
+  const scaleY = Number.isFinite(y) && y > 0 ? Math.round(y) : 100;
+  // ASS overrides persist across rich-text runs, so uncalibrated fonts must
+  // explicitly restore the standard scale after a calibrated face.
+  if (entrance?.type === "scale") {
+    const duration = Math.round(entrance.duration * 1000);
+    return `\\fscx${Math.round(scaleX * 0.84)}\\fscy${Math.round(scaleY * 0.84)}\\t(0,${duration},\\fscx${scaleX}\\fscy${scaleY})`;
+  }
+  return `\\fscx${scaleX}\\fscy${scaleY}`;
 }
 
-function runOverrides(run, readability) {
+function assTrackingOverride(run) {
+  const tracking = Number(run.letterSpacing);
+  // Like scale, \fsp is stateful. Reset it when the next run has no tracking.
+  return `\\fsp${Number.isFinite(tracking) ? tracking : 0}`;
+}
+
+function runOverrides(run, readability, entrance) {
   const font = FONT_CATALOG[run.font];
   const family = font.familyByWeight?.[run.weight] || font.family;
-  const scale = assFontScaleOverrides(font);
-  const tracking = Number.isFinite(run.letterSpacing) && run.letterSpacing ? `\\fsp${run.letterSpacing}` : "";
+  const scale = assFontScaleOverrides(font, entrance);
+  const tracking = assTrackingOverride(run);
   // Every hidden fragment explicitly resets alpha when it becomes visible in
   // the next snapshot. This keeps preserved whitespace in the layout while
   // preventing preview-only reveal effects.
@@ -60,11 +73,11 @@ function runOverrides(run, readability) {
   return `{${defaultTitleAssForegroundOverrides()}${safeReadabilityOverrides(readability)}\\fn${escapeAssFont(family)}\\fs${run.size}${scale}\\c${assColor(run.color)}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
 }
 
-function shadowRunOverrides(run) {
+function shadowRunOverrides(run, entrance) {
   const font = FONT_CATALOG[run.font];
   const family = font.familyByWeight?.[run.weight] || font.family;
-  const scale = assFontScaleOverrides(font);
-  const tracking = Number.isFinite(run.letterSpacing) && run.letterSpacing ? `\\fsp${run.letterSpacing}` : "";
+  const scale = assFontScaleOverrides(font, entrance);
+  const tracking = assTrackingOverride(run);
   const alpha = run.visible === false ? "\\alpha&HFF&" : "";
   return `{${defaultTitleAssShadowOverrides()}\\fn${escapeAssFont(family)}\\fs${run.size}${scale}\\b${run.weight === "bold" ? 1 : 0}${tracking}${alpha}}`;
 }
@@ -74,7 +87,7 @@ function entranceTags(title, stageIndex, x, y, height) {
   if (!entrance) return `\\pos(${x},${y})`;
   const duration = Math.round(entrance.duration * 1000);
   if (entrance.type === "fade") return `\\pos(${x},${y})\\fad(${duration},0)`;
-  if (entrance.type === "scale") return `\\pos(${x},${y})\\fad(${duration},0)\\fscx84\\fscy84\\t(0,${duration},\\fscx100\\fscy100)`;
+  if (entrance.type === "scale") return `\\pos(${x},${y})\\fad(${duration},0)`;
   const startY = Math.round(y + (entrance.direction === "up" ? 1 : -1) * entrance.distance * height);
   return `\\move(${x},${startY},${x},${y},0,${duration})\\fad(${duration},0)`;
 }
@@ -98,12 +111,13 @@ export function buildAssDocument(titles, { width, height }) {
   for (const [titleIndex, title] of titles.entries()) {
     const layer = Number.isInteger(title.zIndex) ? title.zIndex : titleIndex;
     for (const [stageIndex, stage] of titleRevealStages(title).entries()) {
+      const entrance = stageIndex === 0 ? titleEntrance(title) : null;
       const layoutPlan = titleLayoutPlan(title, { width, height, visibleUnits: stage.visibleUnits });
       const x = Math.round(layoutPlan.layout.x * width);
       for (const line of layoutPlan.lines) {
         const y = layoutPlan.boxTop + line.offset;
-        const shadowText = line.fragments.map((run) => `${shadowRunOverrides(run)}${escapeAssText(run.text)}`).join("");
-        const text = line.fragments.map((run) => `${runOverrides(run, title.readability)}${escapeAssText(run.text)}`).join("");
+        const shadowText = line.fragments.map((run) => `${shadowRunOverrides(run, entrance)}${escapeAssText(run.text)}`).join("");
+        const text = line.fragments.map((run) => `${runOverrides(run, title.readability, entrance)}${escapeAssText(run.text)}`).join("");
         const placement = `{\\an${layoutPlan.layout.horizontal === "left" ? 7 : layoutPlan.layout.horizontal === "right" ? 9 : 8}${entranceTags(title, stageIndex, x, y, height)}}`;
         // A second dialogue keeps the soft shadow below the actual glyphs,
         // matching CSS text-shadow without turning the title into an outline.

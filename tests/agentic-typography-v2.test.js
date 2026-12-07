@@ -363,6 +363,32 @@ function assertSimilarTitleAppearance(browserFrame, exportedFrame, dimensions, s
   return { browser, exported };
 }
 
+test("rich ASS title runs reset scale and tracking in both font-transition directions", () => {
+  const title = {
+    type: "title", layerId: "title-rich-ass-state-12345678", text: "BODONI DM BODONI", start: 1, end: 5,
+    font: "bodoniModa", size: 80, color: "#FFFFFF", weight: "regular", position: "center",
+    runs: [
+      { runId: "run-rich-ass-bodoni-a-12345678", text: "BODONI ", font: "bodoniModa", size: 80, color: "#FFFFFF", weight: "regular", letterSpacing: 1.5 },
+      { runId: "run-rich-ass-dm-12345678", text: "DM ", font: "dmSans", size: 64, color: "#64C98B", weight: "bold" },
+      { runId: "run-rich-ass-bodoni-b-12345678", text: "BODONI", font: "bodoniModa", size: 80, color: "#FFFFFF", weight: "regular" }
+    ]
+  };
+  const ass = buildAssDocument([title], { width: 1080, height: 1920 });
+  const bodoniTracked = /\\fnBodoni Moda\\fs80\\fscx140\\fscy150\\c&H00FFFFFF&\\b0\\fsp1\.5\}BODONI/.source;
+  const dmReset = /\\fnDM Sans 9pt\\fs64\\fscx100\\fscy100\\c&H008BC964&\\b1\\fsp0\}DM/.source;
+  const bodoniReset = /\\fnBodoni Moda\\fs80\\fscx140\\fscy150\\c&H00FFFFFF&\\b0\\fsp0\}BODONI/.source;
+  assert.match(ass, new RegExp(bodoniTracked), "Bodoni's calibrated scale and explicit tracking are retained");
+  assert.match(ass, new RegExp(dmReset), "Bodoni → DM Sans resets scale and tracking");
+  assert.match(ass, new RegExp(bodoniReset), "DM Sans → Bodoni restores calibrated scale while resetting tracking");
+  assert.equal((ass.match(new RegExp(bodoniTracked, "g")) || []).length, 1, "the foreground preserves the styled Bodoni word once");
+  assert.match(ass, /\\fnBodoni Moda\\fs80\\fscx140\\fscy150\\b0\\fsp1\.5\}BODONI/, "the shadow uses the same Bodoni scale and tracking");
+  assert.match(ass, /\\fnDM Sans 9pt\\fs64\\fscx100\\fscy100\\b1\\fsp0\}DM/, "the shadow resets DM Sans scale and tracking too");
+
+  const animated = buildAssDocument([{ ...title, animation: { entrance: { type: "scale", duration: 0.4 } } }], { width: 1080, height: 1920 });
+  assert.match(animated, /\\fnBodoni Moda\\fs80\\fscx118\\fscy126\\t\(0,400,\\fscx140\\fscy150\).*\\fsp1\.5/, "Bodoni's calibrated run keeps its scale entrance");
+  assert.match(animated, /\\fnDM Sans 9pt\\fs64\\fscx84\\fscy84\\t\(0,400,\\fscx100\\fscy100\).*\\fsp0/, "an uncalibrated run keeps its scale entrance after Bodoni");
+});
+
 test("V2 title data produces matching HyperFrames stages and ASS stages", async () => {
   const project = await createTypographyProject();
   const titles = titlesOf(project);
@@ -401,7 +427,7 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   assert.match(ass, /\\alpha&HFF&/);
   assert.match(ass, /\\1a&HFF&\\3a&HFF&\\4c&H000000&\\4a&H8C&\\bord1\\yshad2\\blur4/);
   assert.match(ass, /\\bord0\\shad0\\fn/);
-  assert.match(ass, /\\fnPlayfair Display\\fs92\\c/, "fonts without a calibration retain their saved size");
+  assert.match(ass, /\\fnPlayfair Display\\fs92\\fscx100\\fscy100\\c/, "fonts without a calibration explicitly restore their saved scale");
   assert.match(ass, /\\an8\\pos\(270,826\).*\\fsp1\.2/);
   assert.equal((ass.match(/\\move\(270,\d+,270,\d+,0,450\)\\fad\(450,0\)/g) || []).length, 4, "both editorial lines carry matching foreground and shadow entrances");
 });
