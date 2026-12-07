@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS edit_jobs (
   session_id UUID,
   edit_plan JSONB,
   source_catalog JSONB,
+  conversational_export JSONB,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -175,6 +176,7 @@ function safeRow(row) {
     attemptCount: row.attempt_count, workerId: row.worker_id, claimedAt: row.claimed_at,
     heartbeatAt: row.heartbeat_at, sourceCleanedAt: row.source_cleaned_at,
     outputCleanedAt: row.output_cleaned_at, sessionId: row.session_id, editPlan: row.edit_plan, sourceCatalog: row.source_catalog,
+    conversationalExport: row.conversational_export,
     subscriberId: row.subscriber_id, quotaReservationId: row.quota_reservation_id,
     createdAt: row.created_at, updatedAt: row.updated_at
   };
@@ -187,6 +189,7 @@ export async function migrateEditJobs() {
   await database().query("ALTER TABLE edit_jobs ADD COLUMN IF NOT EXISTS session_id UUID;");
   await database().query("ALTER TABLE edit_jobs ADD COLUMN IF NOT EXISTS edit_plan JSONB;");
   await database().query("ALTER TABLE edit_jobs ADD COLUMN IF NOT EXISTS source_catalog JSONB;");
+  await database().query("ALTER TABLE edit_jobs ADD COLUMN IF NOT EXISTS conversational_export JSONB;");
   await database().query("ALTER TABLE edit_jobs ADD COLUMN IF NOT EXISTS subscriber_id UUID REFERENCES subscriber_identities(id);");
   await database().query("ALTER TABLE edit_jobs ADD COLUMN IF NOT EXISTS quota_reservation_id UUID;");
   await database().query("ALTER TABLE editing_sessions ADD COLUMN IF NOT EXISTS subscriber_id UUID REFERENCES subscriber_identities(id);");
@@ -208,6 +211,9 @@ export async function migrateEditJobs() {
   await database().query(`ALTER TABLE edit_jobs DROP CONSTRAINT IF EXISTS edit_jobs_status_check;
     ALTER TABLE edit_jobs ADD CONSTRAINT edit_jobs_status_check
     CHECK (status IN ('uploading','queued','analyzing','rendering','completed','failed','cancelled'));`);
+  await database().query(`CREATE UNIQUE INDEX IF NOT EXISTS active_conversational_export_idx ON edit_jobs
+    (subscriber_id, (conversational_export->>'projectId'), (conversational_export->>'revision'))
+    WHERE conversational_export IS NOT NULL AND status IN ('uploading','queued','analyzing','rendering');`);
 }
 
 export function paidEditingEnforced() {
@@ -701,11 +707,38 @@ export async function getJobConfirmation(id) {
   const { rows } = await database().query("SELECT confirmation FROM editing_versions WHERE job_id=$1", [id]);
   return rows[0]?.confirmation || null;
 }
-export async function createUploadJob(sources, reference = null, { subscriberId = null, reservationId = null, typographyV1a = null, editPlan = null } = {}) {
+export async function createUploadJob(sources, reference = null, { subscriberId = null, reservationId = null, typographyV1a = null, editPlan = null, conversationalExport = null } = {}) {
   const id = newId(); const accessToken = newToken();
-  const { rows } = await database().query("INSERT INTO edit_jobs (id, access_token, status, sources, reference, typography_v1a, edit_plan, subscriber_id, quota_reservation_id) VALUES ($1,$2,'uploading',$3::jsonb,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8) RETURNING *", [id, accessToken, JSON.stringify(sources), JSON.stringify(reference), JSON.stringify(typographyV1a), JSON.stringify(editPlan), subscriberId, reservationId]);
-  await attachReservationToJob(reservationId, id, subscriberId);
-  return { job: safeRow(rows[0]), accessToken };
+  const client = await database().connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query("INSERT INTO edit_jobs (id, access_token, status, sources, reference, typography_v1a, edit_plan, conversational_export, subscriber_id, quota_reservation_id) VALUES ($1,$2,'uploading',$3::jsonb,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9) ON CONFLICT DO NOTHING RETURNING *", [id, accessToken, JSON.stringify(sources), JSON.stringify(reference), JSON.stringify(typographyV1a), JSON.stringify(editPlan), JSON.stringify(conversationalExport), subscriberId, reservationId]);
+    if (rows[0]) {
+      if (reservationId) {
+        const attached = await client.query("UPDATE render_quota_reservations SET job_id=$2,updated_at=now() WHERE id=$1 AND subscriber_id=$3 AND job_id IS NULL AND state='reserved' RETURNING id", [reservationId, id, subscriberId]);
+        if (!attached.rowCount) throw new Error("Render quota reservation is unavailable");
+      }
+      await client.query("COMMIT");
+      return { job: safeRow(rows[0]), accessToken, reused: false };
+    }
+    if (!conversationalExport || !subscriberId) throw new Error("Unable to create upload job");
+    const existing = await client.query(`SELECT * FROM edit_jobs WHERE subscriber_id=$1
+      AND conversational_export->>'projectId'=$2 AND conversational_export->>'revision'=$3
+      AND status IN ('uploading','queued','analyzing','rendering') ORDER BY created_at ASC LIMIT 1 FOR UPDATE`, [subscriberId, conversationalExport.projectId, String(conversationalExport.revision)]);
+    if (!existing.rows[0]) throw new Error("Unable to create upload job");
+    await client.query("COMMIT");
+    return { job: safeRow(existing.rows[0]), accessToken: existing.rows[0].access_token, reused: true };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally { client.release(); }
+}
+export async function getActiveConversationalExport(subscriberId, { projectId, revision }) {
+  if (!subscriberId || !UUID_PATTERN.test(String(projectId || "")) || !Number.isInteger(revision) || revision < 1) return null;
+  const { rows } = await database().query(`SELECT * FROM edit_jobs WHERE subscriber_id=$1
+    AND conversational_export->>'projectId'=$2 AND conversational_export->>'revision'=$3
+    AND status IN ('uploading','queued','analyzing','rendering') ORDER BY created_at ASC LIMIT 1`, [subscriberId, projectId, String(revision)]);
+  return rows[0] ? { job: safeRow(rows[0]), accessToken: rows[0].access_token } : null;
 }
 export async function getAuthorizedJob(id, token) {
   if (!UUID_PATTERN.test(id) || !token) return null;
@@ -748,7 +781,7 @@ export async function queueJob(id, { prompt, exportQuality, sources, reference =
 export async function failUploadJob(id, message) { const client = await database().connect(); try { await client.query("BEGIN"); const { rows } = await client.query("UPDATE edit_jobs SET status='failed', error_message=$2, updated_at=now() WHERE id=$1 AND status='uploading' RETURNING id", [id, message]); if (rows[0]) await client.query("UPDATE render_quota_reservations SET state='released',updated_at=now() WHERE job_id=$1 AND state='reserved'", [id]); await client.query("COMMIT"); } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); } }
 export async function claimNextJob(workerId) {
   const { rows } = await database().query(`WITH next_job AS (
-    SELECT j.id FROM edit_jobs j WHERE j.status='queued' AND (($3 = false AND j.subscriber_id IS NULL) OR
+    SELECT j.id FROM edit_jobs j WHERE j.status='queued' AND (($3 = false AND j.quota_reservation_id IS NULL) OR
     (j.quota_reservation_id IS NULL AND EXISTS (
       SELECT 1 FROM subscriber_identities founder WHERE founder.id=j.subscriber_id
         AND founder.verified_at IS NOT NULL AND founder.google_subject IS NOT NULL

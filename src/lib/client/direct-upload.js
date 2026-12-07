@@ -362,7 +362,8 @@ export async function uploadAndQueueJob({ videos, referenceImage = null, referen
     body: JSON.stringify({ files: videos.map((file) => ({ name: file.name, size: file.size, type: file.type || "video/mp4" })), reference: referenceImage ? { name: referenceImage.name, size: referenceImage.size, type: referenceImage.type } : null, referenceProfile, typographyV1a, ...(conversationalExport ? { conversationalExport } : {}) }),
     signal
   }, fetchFn);
-  onSession?.({ id: session.id, accessToken: session.accessToken });
+  await onSession?.({ id: session.id, accessToken: session.accessToken }, session);
+  if (session.existing) return session;
   const completedFiles = [];
   let uploadedBytes = 0;
   const totalBytes = videos.reduce((total, file) => total + file.size, 0) + (referenceImage?.size || 0);
@@ -383,6 +384,13 @@ export async function uploadAndQueueJob({ videos, referenceImage = null, referen
 
 export async function getJobStatus(session, signal) {
   return requestJson(`/api/jobs/${session.id}`, { headers: jobHeaders(session.accessToken), signal });
+}
+
+/** Finds a still-active, server-owned conversational export after a refresh. */
+export async function recoverConversationalExport({ projectIdentity, revision }, signal, fetchFn = fetch) {
+  return requestJson("/api/conversational-editor/export", {
+    method: "POST", body: JSON.stringify({ projectIdentity, revision }), signal
+  }, fetchFn);
 }
 
 export async function cancelJob(session, signal) {

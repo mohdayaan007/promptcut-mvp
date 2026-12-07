@@ -35,4 +35,18 @@ export async function headObject(key) { return s3().send(new HeadObjectCommand({
 export async function downloadObject(key, destination) { const response = await s3().send(new GetObjectCommand({ Bucket: bucket(), Key: key })); if (!response.Body) throw new Error("Stored source is unavailable"); await pipeline(response.Body, createWriteStream(destination)); }
 export async function uploadOutput(key, inputPath) { await s3().send(new PutObjectCommand({ Bucket: bucket(), Key: key, Body: createReadStream(inputPath), ContentType: "video/mp4" })); }
 export async function signedDownloadUrl(key) { return getSignedUrl(s3(), new GetObjectCommand({ Bucket: bucket(), Key: key, ResponseContentType: "video/mp4" }), { expiresIn: 900 }); }
+export function safeOutputDownloadFilename(value = "cliponaut-export.mp4") {
+  const raw = String(value);
+  if (!/\.mp4$/i.test(raw)) return "cliponaut-export.mp4";
+  const stem = raw.slice(0, -4).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 96);
+  return stem ? `${stem}.mp4` : "cliponaut-export.mp4";
+}
+/** A distinct signed URL preserves inline preview links while forcing download for the export action. */
+export async function signedAttachmentDownloadUrl(key, filename) {
+  const safeFilename = safeOutputDownloadFilename(filename);
+  return getSignedUrl(s3(), new GetObjectCommand({
+    Bucket: bucket(), Key: key, ResponseContentType: "video/mp4",
+    ResponseContentDisposition: `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(safeFilename)}`
+  }), { expiresIn: 900 });
+}
 export async function deleteObjects(keys) { const objects = keys.filter(Boolean).map((Key) => ({ Key })); if (objects.length) await s3().send(new DeleteObjectsCommand({ Bucket: bucket(), Delete: { Objects: objects, Quiet: true } })); }

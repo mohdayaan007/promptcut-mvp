@@ -12,7 +12,7 @@ import { FONT_CATALOG } from "@/lib/title-config";
 import { bundledFontFaceCss, CURATED_EDITOR_FONT_IDS, injectBundledFontFaces } from "@/lib/typography/font-preview";
 import { createAgenticTitlePreview } from "@/lib/typography/agentic-title-preview";
 import { normalizeConversationalProjectIdentity } from "@/lib/client/conversational-project-identity";
-import { getJobStatus, isActiveJobStatus, uploadAndQueueJob } from "@/lib/client/direct-upload";
+import { cancelJob, getJobStatus, isActiveJobStatus, recoverConversationalExport, uploadAndQueueJob } from "@/lib/client/direct-upload";
 import { prepareConversationalExport } from "@/lib/client/conversational-export";
 
 const MAX_SOURCES = 5;
@@ -137,7 +137,7 @@ export function ConversationalEditor() {
   const [signInState, setSignInState] = useState({ phase: "idle", error: "" });
   const [instruction, setInstruction] = useState("");
   const [selectedTitleLayerId, setSelectedTitleLayerId] = useState(null);
-  const [exportState, setExportState] = useState({ phase: "idle", uploadedBytes: 0, totalBytes: 0, outputUrl: "", error: "" });
+  const [exportState, setExportState] = useState({ phase: "idle", uploadedBytes: 0, totalBytes: 0, downloadUrl: "", error: "" });
   const playerRef = useRef(null);
   const previewCardRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -149,10 +149,54 @@ export function ConversationalEditor() {
   const signInCoordinatorRef = useRef(null);
   const startEditingRef = useRef(null);
   const exportInFlightRef = useRef(false);
+  const recoveredExportKeyRef = useRef(null);
   currentProjectRef.current = project;
   const files = useMemo(() => selectedVideos.map(({ file }) => file), [selectedVideos]);
   const urls = useMemo(() => files.map((file) => URL.createObjectURL(file)), [files]);
   const urlBySource = useMemo(() => new Map(project?.sources.map((source, index) => [source.sourceId, urls[index]]) || []), [project?.sources, urls]);
+
+  async function persistActiveExport(session, revision) {
+    const current = currentProjectRef.current;
+    if (!current) return;
+    const next = { ...current, activeExport: { version: 1, revision, session: { id: session.id, accessToken: session.accessToken } } };
+    await saveConversationalProject(next);
+    setProject(next);
+  }
+
+  async function clearActiveExport(sessionId) {
+    const current = currentProjectRef.current;
+    if (!current || current.activeExport?.session?.id !== sessionId) return;
+    const { activeExport: _activeExport, ...next } = current;
+    await saveConversationalProject(next);
+    setProject(next);
+  }
+
+  async function monitorExportJob(session, revision, initialJob = null, recovered = false) {
+    try {
+      let job = initialJob || await getJobStatus(session);
+      // Multipart uploads cannot safely continue after a refresh. Cancel this
+      // authenticated, still-uploading session before allowing a retry, which
+      // also releases its attached reservation instead of consuming another.
+      if (recovered && job.status === "uploading") {
+        await cancelJob(session);
+        await clearActiveExport(session.id);
+        setExportState((current) => ({ ...current, phase: "error", error: "The previous upload was interrupted before completion. Retry export to upload this saved revision again." }));
+        return;
+      }
+      while (isActiveJobStatus(job.status)) {
+        setExportState((current) => ({ ...current, phase: job.status }));
+        await new Promise((resolve) => window.setTimeout(resolve, 1_500));
+        job = await getJobStatus(session);
+      }
+      await clearActiveExport(session.id);
+      if (job.status !== "completed" || !job.downloadUrl) throw new Error(job.error || "The MP4 export did not complete.");
+      setExportState((current) => ({ ...current, phase: "completed", downloadUrl: job.downloadUrl, error: "" }));
+      setStatus(`MP4 export for revision ${revision} is ready to download.`);
+    } catch (exportError) {
+      const message = exportError?.message || "The MP4 export could not be completed. Your saved edit is unchanged.";
+      setExportState((current) => ({ ...current, phase: "error", downloadUrl: "", error: message }));
+    }
+  }
 
   useEffect(() => () => urls.forEach((url) => URL.revokeObjectURL(url)), [urls]);
 
@@ -165,6 +209,31 @@ export function ConversationalEditor() {
       .catch(() => { if (active) setError("The local HyperFrames preview could not be loaded."); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!project?.serverIdentity?.projectId || !project?.serverIdentity?.token || !Number.isInteger(project.revision)) return;
+    const recoveryKey = `${project.serverIdentity.projectId}:${project.revision}`;
+    if (recoveredExportKeyRef.current === recoveryKey) return;
+    recoveredExportKeyRef.current = recoveryKey;
+    Promise.resolve().then(async () => {
+      const saved = currentProjectRef.current;
+      const storedSession = saved?.activeExport?.revision === saved?.revision ? saved.activeExport.session : null;
+      try {
+        const recovered = storedSession ? { ...storedSession, existing: true } : await recoverConversationalExport({ projectIdentity: project.serverIdentity, revision: project.revision });
+        if (!recovered?.existing || !recovered.id || !recovered.accessToken) return;
+        const session = { id: recovered.id, accessToken: recovered.accessToken };
+        if (!storedSession) await persistActiveExport(session, project.revision);
+        setBusy(true);
+        await monitorExportJob(session, project.revision, recovered.status ? recovered : null, true);
+      } catch {
+        // A transient recovery read never starts a replacement export. A later
+        // explicit retry is protected by the server-side active-export key.
+      } finally { setBusy(false); }
+    });
+  // Recovery is keyed to the durable project revision; including the local
+  // monitor helper would rerun recovery after every render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, project?.revision]);
 
   useEffect(() => {
     let active = true;
@@ -672,9 +741,14 @@ export function ConversationalEditor() {
     // revision than the deterministic plan uploaded for it.
     setBusy(true);
     setError("");
-    setExportState({ phase: "preparing", uploadedBytes: 0, totalBytes: files.reduce((total, file) => total + file.size, 0), outputUrl: "", error: "" });
+    setExportState({ phase: "preparing", uploadedBytes: 0, totalBytes: files.reduce((total, file) => total + file.size, 0), downloadUrl: "", error: "" });
     let session;
     try {
+      const active = project.activeExport?.revision === project.revision ? project.activeExport.session : null;
+      if (active?.id && active.accessToken) {
+        await monitorExportJob(active, project.revision, null, true);
+        return;
+      }
       const conversationalExport = prepareConversationalExport(project);
       const queued = await uploadAndQueueJob({
         videos: files,
@@ -683,25 +757,18 @@ export function ConversationalEditor() {
         // deterministic plan, so it never invokes an AI planner.
         prompt: "Export saved conversational project.",
         exportQuality: "standard",
-        onSession: (nextSession) => {
+        onSession: async (nextSession) => {
           session = nextSession;
+          await persistActiveExport(nextSession, project.revision);
           setExportState((current) => ({ ...current, phase: "uploading" }));
         },
         onProgress: ({ uploadedBytes, totalBytes }) => setExportState((current) => ({ ...current, phase: "uploading", uploadedBytes, totalBytes }))
       });
       if (!session) throw new Error("The export upload session was not created.");
-      let job = queued;
-      while (isActiveJobStatus(job.status)) {
-        setExportState((current) => ({ ...current, phase: job.status }));
-        await new Promise((resolve) => window.setTimeout(resolve, 1_500));
-        job = await getJobStatus(session);
-      }
-      if (job.status !== "completed" || !job.outputUrl) throw new Error(job.error || "The MP4 export did not complete.");
-      setExportState((current) => ({ ...current, phase: "completed", outputUrl: job.outputUrl, error: "" }));
-      setStatus(`MP4 export for revision ${project.revision} is ready to download.`);
+      await monitorExportJob(session, project.revision, queued, queued.existing === true);
     } catch (exportError) {
       const message = exportError?.message || "The MP4 export could not be completed. Your saved edit is unchanged.";
-      setExportState((current) => ({ ...current, phase: "error", outputUrl: "", error: message }));
+      setExportState((current) => ({ ...current, phase: "error", downloadUrl: "", error: message }));
     } finally {
       exportInFlightRef.current = false;
       setBusy(false);
@@ -856,7 +923,7 @@ export function ConversationalEditor() {
                 {exportState.phase === "preparing" ? "Preparing export…" : exportState.phase === "uploading" ? "Uploading originals…" : exportState.phase === "queued" ? "Export queued…" : exportState.phase === "analyzing" ? "Preparing video…" : exportState.phase === "rendering" ? "Rendering MP4…" : exportState.phase === "error" ? "Retry export" : "Export MP4"}
               </button>
               {exportState.phase === "uploading" && exportState.totalBytes ? <span className="conversational-muted">{readableBytes(exportState.uploadedBytes)} of {readableBytes(exportState.totalBytes)}</span> : null}
-              {exportState.outputUrl ? <a className="conversational-secondary-button" href={exportState.outputUrl} download>Download MP4</a> : null}
+              {exportState.downloadUrl ? <a className="conversational-secondary-button" href={exportState.downloadUrl}>Download MP4</a> : null}
               {exportState.error ? <p role="alert" className="conversational-error">{exportState.error} Your saved revision is unchanged.</p> : null}
             </div>
             <p className="conversational-footnote">Use the preview controls to play, pause and seek. Current composition · revision {project.revision}.</p>

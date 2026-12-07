@@ -126,3 +126,27 @@ test("four-source conversational plan renders a playable MP4 with reordered foot
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("a realistic two-minute conversational composition remains a standard MP4 export, not a product duration limit", { timeout: 120_000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cliponaut-conversational-export-long-"));
+  try {
+    const project = savedProject();
+    project.sources.forEach((source) => { source.duration = 6; source.width = 160; source.height = 284; });
+    const repeated = Array.from({ length: 5 }, () => project.sources).flat().map((source) => ({ sourceId: source.sourceId, start: 0, end: 6 }));
+    project.timeline = repeated.map((clip, index) => ({ clipId: `long-${index}`, ...clip }));
+    project.plan.operations[0] = { type: "sequence", clips: repeated };
+    const prepared = prepareConversationalExport(project);
+    const inputs = [];
+    for (const [index, source] of project.sources.entries()) {
+      const input = path.join(root, source.name);
+      await run("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=0x${["B94F68", "3D9970", "3A6EA5", "C8A951"][index]}:s=160x284:r=30`, "-f", "lavfi", "-i", `sine=frequency=${220 + index * 110}:sample_rate=48000`, "-t", "6", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", input]);
+      inputs.push(input);
+    }
+    const media = await Promise.all(inputs.map(probeVideoFile));
+    const catalog = prepared.sourceCatalog.map((source, index) => ({ ...source, duration: media[index].duration, width: media[index].width, height: media[index].height, hasAudio: media[index].hasAudio }));
+    const output = await executeEditPlan({ inputPaths: inputs, media, sourceCatalog: catalog, plan: prepared.plan, tempDirectory: root });
+    const rendered = await probeVideoFile(output);
+    assert.ok(Math.abs(rendered.duration - 120) < 0.5, `expected a two-minute export, received ${rendered.duration}`);
+    assert.ok(rendered.hasAudio, "long compositions retain audio through sequence assembly");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

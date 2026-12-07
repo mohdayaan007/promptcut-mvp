@@ -1,5 +1,5 @@
 import { abortMultipartUpload, beginMultipartUpload, referenceObjectKey, sourceObjectKey } from "@/lib/jobs/storage";
-import { createUploadJob, failUploadJob, getCustomerSession, releaseUnattachedRenderReservation, setUploadSources } from "@/lib/jobs/job-store";
+import { createUploadJob, failUploadJob, getActiveConversationalExport, getCustomerSession, releaseUnattachedRenderReservation, setUploadSources } from "@/lib/jobs/job-store";
 import { jsonError, PublicRequestError, safeJobResponse } from "@/lib/jobs/http";
 import { assertCustomerReferenceVideoUploadAllowed, MULTIPART_PART_SIZE_BYTES, referenceRequiresMultipartUpload, validateReferenceColourProfile, validateReferenceManifest, validateUploadManifest } from "@/lib/jobs/job-config";
 import { authorizePaidEdit } from "@/lib/paid-editing";
@@ -39,12 +39,25 @@ export async function POST(req) {
   let stage = "request parsing";
   let authorization;
   try {
-    authorization = await authorizePaidEdit(req);
     const { files, reference: requestedReference, referenceProfile, typographyV1a: requestedTypographyV1a, conversationalExport } = await req.json();
+    try { validateUploadManifest(files); } catch (error) { throw new PublicRequestError(error.message); }
+    let editPlan = null;
+    let exportSubscriberId = null;
+    let exportIdentity = null;
+    if (conversationalExport) {
+      if (!isTrustedCustomerOrigin(req)) throw new PublicRequestError("This export request must come from the configured Cliponaut origin.", 403);
+      const customer = await getCustomerSession(customerSessionToken(req));
+      if (!customer?.subscriber_id) throw new PublicRequestError("Sign in with Google to export this project.", 401);
+      editPlan = validateConversationalExportRequest(conversationalExport, files, customer.subscriber_id);
+      exportSubscriberId = customer.subscriber_id;
+      exportIdentity = { projectId: conversationalExport.projectIdentity.projectId, revision: conversationalExport.revision };
+      const existing = await getActiveConversationalExport(exportSubscriberId, exportIdentity);
+      if (existing) return Response.json({ ...safeJobResponse(existing.job), accessToken: existing.accessToken, existing: true }, { headers: { "Cache-Control": "no-store" } });
+    }
+    authorization = await authorizePaidEdit(req);
     let initialReference;
     let typographyV1a;
     try {
-      validateUploadManifest(files);
       initialReference = validateReferenceManifest(requestedReference);
       assertCustomerReferenceVideoUploadAllowed(initialReference); if (initialReference && referenceProfile) throw new Error("Choose either an image reference or a local video profile"); initialReference ||= validateReferenceColourProfile(referenceProfile);
       if (initialReference?.kind === "video_profile") {
@@ -54,19 +67,15 @@ export async function POST(req) {
       typographyV1a = validateTypographyV1a(requestedTypographyV1a);
       if (typographyV1a) assertFounderTypographyV1a({ founderAuthorized: authorization.founderUnlimited === true });
     } catch (error) { throw new PublicRequestError(error.message); }
-    let editPlan = null;
-    let exportSubscriberId = authorization.subscriberId;
-    if (conversationalExport) {
-      if (!isTrustedCustomerOrigin(req)) throw new PublicRequestError("This export request must come from the configured Cliponaut origin.", 403);
-      const customer = await getCustomerSession(customerSessionToken(req));
-      if (!customer?.subscriber_id) throw new PublicRequestError("Sign in with Google to export this project.", 401);
-      editPlan = validateConversationalExportRequest(conversationalExport, files, customer.subscriber_id);
-      exportSubscriberId ||= customer.subscriber_id;
-    }
+    exportSubscriberId ||= authorization.subscriberId;
     console.info("upload-session: request validated", { sourceCount: files.length, conversationalExport: Boolean(editPlan) });
     const initialSources = files.map((file, index) => ({ index, name: file.name, type: file.type, size: file.size }));
     stage = "database job creation";
-    const created = await createUploadJob(initialSources, initialReference, { subscriberId: exportSubscriberId, reservationId: authorization.reservationId, typographyV1a, editPlan });
+    const created = await createUploadJob(initialSources, initialReference, { subscriberId: exportSubscriberId, reservationId: authorization.reservationId, typographyV1a, editPlan, conversationalExport: exportIdentity });
+    if (created.reused) {
+      if (authorization.reservationId) await releaseUnattachedRenderReservation(authorization.reservationId, authorization.subscriberId);
+      return Response.json({ ...safeJobResponse(created.job), accessToken: created.accessToken, existing: true }, { headers: { "Cache-Control": "no-store" } });
+    }
     job = created.job;
     console.info("upload-session: database job created", { jobId: job.id, sourceCount: initialSources.length });
     const sources = [];
