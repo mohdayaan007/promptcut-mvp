@@ -356,10 +356,10 @@ async function uploadMultipartFile({ session, file, fileIndex, kind = "source", 
   return { key: upload.key, uploadId: upload.uploadId, parts };
 }
 
-export async function uploadAndQueueJob({ videos, referenceImage = null, referenceProfile = null, typographyV1a = null, prompt, exportQuality, signal, onProgress, onSession, fetchFn = fetch, sleepFn }) {
+export async function uploadAndQueueJob({ videos, referenceImage = null, referenceProfile = null, typographyV1a = null, conversationalExport = null, prompt, exportQuality, signal, onProgress, onSession, fetchFn = fetch, sleepFn }) {
   const session = await requestJson("/api/uploads", {
     method: "POST",
-    body: JSON.stringify({ files: videos.map((file) => ({ name: file.name, size: file.size, type: file.type || "video/mp4" })), reference: referenceImage ? { name: referenceImage.name, size: referenceImage.size, type: referenceImage.type } : null, referenceProfile, typographyV1a }),
+    body: JSON.stringify({ files: videos.map((file) => ({ name: file.name, size: file.size, type: file.type || "video/mp4" })), reference: referenceImage ? { name: referenceImage.name, size: referenceImage.size, type: referenceImage.type } : null, referenceProfile, typographyV1a, ...(conversationalExport ? { conversationalExport } : {}) }),
     signal
   }, fetchFn);
   onSession?.({ id: session.id, accessToken: session.accessToken });

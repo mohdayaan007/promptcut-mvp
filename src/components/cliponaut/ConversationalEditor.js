@@ -12,6 +12,8 @@ import { FONT_CATALOG } from "@/lib/title-config";
 import { bundledFontFaceCss, CURATED_EDITOR_FONT_IDS, injectBundledFontFaces } from "@/lib/typography/font-preview";
 import { createAgenticTitlePreview } from "@/lib/typography/agentic-title-preview";
 import { normalizeConversationalProjectIdentity } from "@/lib/client/conversational-project-identity";
+import { getJobStatus, isActiveJobStatus, uploadAndQueueJob } from "@/lib/client/direct-upload";
+import { prepareConversationalExport } from "@/lib/client/conversational-export";
 
 const MAX_SOURCES = 5;
 const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID;
@@ -135,6 +137,7 @@ export function ConversationalEditor() {
   const [signInState, setSignInState] = useState({ phase: "idle", error: "" });
   const [instruction, setInstruction] = useState("");
   const [selectedTitleLayerId, setSelectedTitleLayerId] = useState(null);
+  const [exportState, setExportState] = useState({ phase: "idle", uploadedBytes: 0, totalBytes: 0, outputUrl: "", error: "" });
   const playerRef = useRef(null);
   const previewCardRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -145,6 +148,7 @@ export function ConversationalEditor() {
   const signInButtonRef = useRef(null);
   const signInCoordinatorRef = useRef(null);
   const startEditingRef = useRef(null);
+  const exportInFlightRef = useRef(false);
   currentProjectRef.current = project;
   const files = useMemo(() => selectedVideos.map(({ file }) => file), [selectedVideos]);
   const urls = useMemo(() => files.map((file) => URL.createObjectURL(file)), [files]);
@@ -660,6 +664,50 @@ export function ConversationalEditor() {
     }
   };
 
+  const exportProjectMp4 = async () => {
+    if (!project || busy || exportInFlightRef.current || exportState.phase === "preparing" || isActiveJobStatus(exportState.phase)) return;
+    exportInFlightRef.current = true;
+    // Hold the editor at this saved revision until the job reaches a terminal
+    // state, so the downloadable artifact can never be presented as a newer
+    // revision than the deterministic plan uploaded for it.
+    setBusy(true);
+    setError("");
+    setExportState({ phase: "preparing", uploadedBytes: 0, totalBytes: files.reduce((total, file) => total + file.size, 0), outputUrl: "", error: "" });
+    let session;
+    try {
+      const conversationalExport = prepareConversationalExport(project);
+      const queued = await uploadAndQueueJob({
+        videos: files,
+        conversationalExport,
+        // This is a worker label only. The job already carries a validated,
+        // deterministic plan, so it never invokes an AI planner.
+        prompt: "Export saved conversational project.",
+        exportQuality: "standard",
+        onSession: (nextSession) => {
+          session = nextSession;
+          setExportState((current) => ({ ...current, phase: "uploading" }));
+        },
+        onProgress: ({ uploadedBytes, totalBytes }) => setExportState((current) => ({ ...current, phase: "uploading", uploadedBytes, totalBytes }))
+      });
+      if (!session) throw new Error("The export upload session was not created.");
+      let job = queued;
+      while (isActiveJobStatus(job.status)) {
+        setExportState((current) => ({ ...current, phase: job.status }));
+        await new Promise((resolve) => window.setTimeout(resolve, 1_500));
+        job = await getJobStatus(session);
+      }
+      if (job.status !== "completed" || !job.outputUrl) throw new Error(job.error || "The MP4 export did not complete.");
+      setExportState((current) => ({ ...current, phase: "completed", outputUrl: job.outputUrl, error: "" }));
+      setStatus(`MP4 export for revision ${project.revision} is ready to download.`);
+    } catch (exportError) {
+      const message = exportError?.message || "The MP4 export could not be completed. Your saved edit is unchanged.";
+      setExportState((current) => ({ ...current, phase: "error", outputUrl: "", error: message }));
+    } finally {
+      exportInFlightRef.current = false;
+      setBusy(false);
+    }
+  };
+
   const totalDuration = project?.timeline.reduce((sum, clip) => sum + clip.end - clip.start, 0) || 0;
 
   return (
@@ -803,6 +851,14 @@ export function ConversationalEditor() {
                 <input aria-label="Seek through edited composition" type="range" min="0" max={Math.max(previewDuration || totalDuration, 0.1)} step="0.05" value={Math.min(previewTime, previewDuration || totalDuration)} onChange={(event) => { const value = Number(event.target.value); setPreviewTime(value); if (seekWasPlayingRef.current === null) seekPreview(value); else playerRef.current?.seek(value); }} onPointerDown={() => { const player = playerRef.current; seekWasPlayingRef.current = player?.paused === false; if (seekWasPlayingRef.current) player.pause(); }} onPointerUp={(event) => { const resume = seekWasPlayingRef.current; seekWasPlayingRef.current = null; seekPreview(event.currentTarget.value, resume); }} onPointerCancel={() => { const resume = seekWasPlayingRef.current; seekWasPlayingRef.current = null; if (resume) playerRef.current?.play(); }} />
                 <span className="conversational-playback-time">{durationLabel(previewTime)} / {durationLabel(previewDuration || totalDuration)}</span>
               </div>
+            <div className="conversational-export" aria-live="polite">
+              <button type="button" className="conversational-primary-button" onClick={exportProjectMp4} disabled={busy || !files.length || exportState.phase === "preparing" || isActiveJobStatus(exportState.phase)}>
+                {exportState.phase === "preparing" ? "Preparing export…" : exportState.phase === "uploading" ? "Uploading originals…" : exportState.phase === "queued" ? "Export queued…" : exportState.phase === "analyzing" ? "Preparing video…" : exportState.phase === "rendering" ? "Rendering MP4…" : exportState.phase === "error" ? "Retry export" : "Export MP4"}
+              </button>
+              {exportState.phase === "uploading" && exportState.totalBytes ? <span className="conversational-muted">{readableBytes(exportState.uploadedBytes)} of {readableBytes(exportState.totalBytes)}</span> : null}
+              {exportState.outputUrl ? <a className="conversational-secondary-button" href={exportState.outputUrl} download>Download MP4</a> : null}
+              {exportState.error ? <p role="alert" className="conversational-error">{exportState.error} Your saved revision is unchanged.</p> : null}
+            </div>
             <p className="conversational-footnote">Use the preview controls to play, pause and seek. Current composition · revision {project.revision}.</p>
           </section>
         </div> : null}

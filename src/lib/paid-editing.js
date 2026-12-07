@@ -18,7 +18,12 @@ export async function authorizePaidJob(request, id, token, { requireCurrentEntit
   const enforced = paidEditingEnforced();
   const customer = await getCustomerSession(customerSessionToken(request));
   const founderUnlimited = customer && await isFounderSubscriber(customer.subscriber_id);
-  if (!enforced && !founderUnlimited) return null;
+  // Conversational exports are always owner-bound, even while metered
+  // rendering is disabled in a local or founder test environment. Do not
+  // fall back to a bearer-token-only job for an authenticated project.
+  if (!enforced && !founderUnlimited) {
+    return customer ? await getAuthorizedSubscriberJob(id, token, customer.subscriber_id) : null;
+  }
   if (!customer) throw new PublicRequestError("Sign in with Google to access this edit.", 401);
   if (requireCurrentEntitlement && !founderUnlimited && !await getEditingEntitlement(customer.subscriber_id)) throw new PublicRequestError("An active Cliponaut subscription is required.", 403);
   const job = await getAuthorizedSubscriberJob(id, token, customer.subscriber_id);

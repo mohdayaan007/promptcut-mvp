@@ -1,12 +1,37 @@
 import { abortMultipartUpload, beginMultipartUpload, referenceObjectKey, sourceObjectKey } from "@/lib/jobs/storage";
-import { createUploadJob, failUploadJob, releaseUnattachedRenderReservation, setUploadSources } from "@/lib/jobs/job-store";
+import { createUploadJob, failUploadJob, getCustomerSession, releaseUnattachedRenderReservation, setUploadSources } from "@/lib/jobs/job-store";
 import { jsonError, PublicRequestError, safeJobResponse } from "@/lib/jobs/http";
 import { assertCustomerReferenceVideoUploadAllowed, MULTIPART_PART_SIZE_BYTES, referenceRequiresMultipartUpload, validateReferenceColourProfile, validateReferenceManifest, validateUploadManifest } from "@/lib/jobs/job-config";
 import { authorizePaidEdit } from "@/lib/paid-editing";
 import { customerMklRuntimeConfig } from "@/lib/editor-core/prepared-mkl-runtime";
 import { assertFounderTypographyV1a, validateTypographyV1a } from "@/lib/editor-core/typography-v1a";
+import { validateEditPlan } from "@/lib/editor-core/plan-validator";
+import { customerSessionToken } from "@/lib/customer-auth";
+import { isTrustedCustomerOrigin } from "@/lib/customer-request-origin";
+import { verifyConversationalProjectIdentity } from "@/lib/editor-core/conversational-project-identity";
 
 export const runtime = "nodejs";
+
+export function validateConversationalExportRequest(conversationalExport, files, subscriberId, projectIdentityVerifier = verifyConversationalProjectIdentity) {
+  if (!conversationalExport || typeof conversationalExport !== "object" || Array.isArray(conversationalExport)) return null;
+  if (Buffer.byteLength(JSON.stringify(conversationalExport), "utf8") > 100_000) throw new PublicRequestError("The saved export metadata exceeds the 100 KB limit.", 413);
+  const ownership = projectIdentityVerifier(conversationalExport.projectIdentity?.token, subscriberId);
+  if (!ownership || ownership.projectId !== conversationalExport.projectIdentity?.projectId) throw new PublicRequestError("This project is not available to the signed-in account.", 404);
+  if (!Number.isInteger(conversationalExport.revision) || conversationalExport.revision < 1 || !Array.isArray(conversationalExport.sourceCatalog) || conversationalExport.sourceCatalog.length !== files.length) {
+    throw new PublicRequestError("The saved project export metadata is invalid.");
+  }
+  const sourceCatalog = conversationalExport.sourceCatalog.map((source, index) => {
+    const file = files[index];
+    if (!source || source.sourceId !== `source-${index + 1}` || source.index !== index || source.ordinal !== index + 1
+      || source.name !== file.name || source.filename !== file.name || !Number.isFinite(source.duration) || source.duration <= 0
+      || !Number.isFinite(source.width) || source.width <= 0 || !Number.isFinite(source.height) || source.height <= 0 || typeof source.hasAudio !== "boolean") {
+      throw new PublicRequestError("The saved project sources do not match the export files.");
+    }
+    return { sourceId: source.sourceId, index, ordinal: index + 1, filename: source.filename, name: source.name, duration: source.duration, width: source.width, height: source.height, hasAudio: source.hasAudio };
+  });
+  try { return validateEditPlan(structuredClone(conversationalExport.plan), { sourceCatalog }); }
+  catch { throw new PublicRequestError("The saved project export plan is invalid."); }
+}
 
 export async function POST(req) {
   let job;
@@ -15,7 +40,7 @@ export async function POST(req) {
   let authorization;
   try {
     authorization = await authorizePaidEdit(req);
-    const { files, reference: requestedReference, referenceProfile, typographyV1a: requestedTypographyV1a } = await req.json();
+    const { files, reference: requestedReference, referenceProfile, typographyV1a: requestedTypographyV1a, conversationalExport } = await req.json();
     let initialReference;
     let typographyV1a;
     try {
@@ -29,10 +54,19 @@ export async function POST(req) {
       typographyV1a = validateTypographyV1a(requestedTypographyV1a);
       if (typographyV1a) assertFounderTypographyV1a({ founderAuthorized: authorization.founderUnlimited === true });
     } catch (error) { throw new PublicRequestError(error.message); }
-    console.info("upload-session: request validated", { sourceCount: files.length });
+    let editPlan = null;
+    let exportSubscriberId = authorization.subscriberId;
+    if (conversationalExport) {
+      if (!isTrustedCustomerOrigin(req)) throw new PublicRequestError("This export request must come from the configured Cliponaut origin.", 403);
+      const customer = await getCustomerSession(customerSessionToken(req));
+      if (!customer?.subscriber_id) throw new PublicRequestError("Sign in with Google to export this project.", 401);
+      editPlan = validateConversationalExportRequest(conversationalExport, files, customer.subscriber_id);
+      exportSubscriberId ||= customer.subscriber_id;
+    }
+    console.info("upload-session: request validated", { sourceCount: files.length, conversationalExport: Boolean(editPlan) });
     const initialSources = files.map((file, index) => ({ index, name: file.name, type: file.type, size: file.size }));
     stage = "database job creation";
-    const created = await createUploadJob(initialSources, initialReference, { subscriberId: authorization.subscriberId, reservationId: authorization.reservationId, typographyV1a });
+    const created = await createUploadJob(initialSources, initialReference, { subscriberId: exportSubscriberId, reservationId: authorization.reservationId, typographyV1a, editPlan });
     job = created.job;
     console.info("upload-session: database job created", { jobId: job.id, sourceCount: initialSources.length });
     const sources = [];

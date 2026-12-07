@@ -701,9 +701,9 @@ export async function getJobConfirmation(id) {
   const { rows } = await database().query("SELECT confirmation FROM editing_versions WHERE job_id=$1", [id]);
   return rows[0]?.confirmation || null;
 }
-export async function createUploadJob(sources, reference = null, { subscriberId = null, reservationId = null, typographyV1a = null } = {}) {
+export async function createUploadJob(sources, reference = null, { subscriberId = null, reservationId = null, typographyV1a = null, editPlan = null } = {}) {
   const id = newId(); const accessToken = newToken();
-  const { rows } = await database().query("INSERT INTO edit_jobs (id, access_token, status, sources, reference, typography_v1a, subscriber_id, quota_reservation_id) VALUES ($1,$2,'uploading',$3::jsonb,$4::jsonb,$5::jsonb,$6,$7) RETURNING *", [id, accessToken, JSON.stringify(sources), JSON.stringify(reference), JSON.stringify(typographyV1a), subscriberId, reservationId]);
+  const { rows } = await database().query("INSERT INTO edit_jobs (id, access_token, status, sources, reference, typography_v1a, edit_plan, subscriber_id, quota_reservation_id) VALUES ($1,$2,'uploading',$3::jsonb,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8) RETURNING *", [id, accessToken, JSON.stringify(sources), JSON.stringify(reference), JSON.stringify(typographyV1a), JSON.stringify(editPlan), subscriberId, reservationId]);
   await attachReservationToJob(reservationId, id, subscriberId);
   return { job: safeRow(rows[0]), accessToken };
 }

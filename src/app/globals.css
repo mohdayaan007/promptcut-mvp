@@ -234,6 +234,19 @@ body {
 
 .conversational-preview-meta { display: flex; align-items: center; gap: 8px; }
 
+.conversational-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.conversational-export .conversational-error {
+  width: 100%;
+  margin: 0;
+}
+
 .conversational-source-list li {
   grid-template-columns: minmax(72px, 0.38fr) minmax(0, 1fr) 30px;
   gap: 8px;
