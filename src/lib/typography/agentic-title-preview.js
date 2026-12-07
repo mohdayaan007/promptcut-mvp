@@ -1,7 +1,7 @@
 import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
 import { titleEntrance, titleRevealStages } from "@/lib/typography/agentic-title-model";
-import { titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
-import { defaultTitleCssShadow } from "@/lib/typography/title-appearance";
+import { TITLE_LAYOUT_LIMITS, titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
+import { DEFAULT_TITLE_SHADOW, defaultTitleCssShadow } from "@/lib/typography/title-appearance";
 
 function escapeText(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
@@ -20,7 +20,11 @@ function stageElementId(layerId, index) {
 function titleRunsHtml(layoutPlan, elementId) {
   const hiddenSelectors = [];
   let runIndex = 0;
-  const html = `<div class="agentic-title-layout">${layoutPlan.lines.map((line, lineIndex) => {
+  // HyperFrames deliberately preserves only inline rich-text tags inside a
+  // text element. Keep line composition in that supported contract: spans
+  // retain per-run styling and stable render ids, while <br> carries each
+  // planner-authored line break through its sanitization boundary.
+  const html = layoutPlan.lines.map((line, lineIndex) => {
     const content = line.fragments.map((run) => {
       const font = FONT_CATALOG[run.font];
       if (!font) throw new Error("This title uses a font that is not available in the editor.");
@@ -30,8 +34,8 @@ function titleRunsHtml(layoutPlan, elementId) {
       const spacing = Number.isFinite(run.letterSpacing) ? `letter-spacing:${run.letterSpacing}px;` : "";
       return `<span data-hf-id="${runId}" style="font-family:'${escapeText(family)}';font-size:${run.size}px;color:${escapeText(run.color)};font-weight:${run.weight === "bold" ? 700 : 400};${spacing}">${escapeText(run.text)}</span>`;
     }).join("");
-    return `<div class="agentic-title-line" data-title-line="${lineIndex}" style="top:${line.offset}px;height:${layoutPlan.lineHeight}px;line-height:${layoutPlan.lineHeight}px">${content}</div>`;
-  }).join("")}</div>`;
+    return `${lineIndex ? "<br>" : ""}${content}`;
+  }).join("");
   return { html, hiddenSelectors };
 }
 
@@ -39,7 +43,10 @@ function titleStyle(id, layoutPlan, hiddenSelectors, zIndex) {
   const translateX = layoutPlan.layout.horizontal === "left" ? "0" : layoutPlan.layout.horizontal === "right" ? "-100%" : "-50%";
   const left = styleNumber(layoutPlan.layout.x * 100);
   const hidden = hiddenSelectors.map((selector) => `#${id}>div span[data-hf-id="${selector}"]{visibility:hidden!important}`).join("");
-  return `#${id}{z-index:${zIndex}!important}#${id}>div{position:absolute!important;left:${left}%!important;top:${layoutPlan.boxTop}px!important;width:${layoutPlan.availableWidth}px!important;max-width:none!important;overflow:visible!important;overflow-wrap:normal!important;word-break:normal!important;text-align:${layoutPlan.layout.alignment}!important;transform:translateX(${translateX})!important;text-shadow:${defaultTitleCssShadow()}!important}#${id}>div .agentic-title-layout{position:relative!important;height:${layoutPlan.blockHeight}px!important;width:100%!important}#${id}>div .agentic-title-line{box-sizing:border-box!important;display:block!important;left:0!important;position:absolute!important;width:100%!important;white-space:pre!important;overflow:visible!important}${hidden}`;
+  // Keep HyperFrames' normal inline line box. That is the established
+  // Chromium baseline that the ASS calibration already matches for a
+  // single-line title; <br> above adds only author/planner-selected lines.
+  return `#${id}{z-index:${zIndex}!important}#${id}>div{position:absolute!important;left:${left}%!important;top:${layoutPlan.boxTop}px!important;width:${layoutPlan.availableWidth}px!important;max-width:none!important;overflow:visible!important;overflow-wrap:normal!important;word-break:normal!important;text-align:${layoutPlan.layout.alignment}!important;transform:translateX(${translateX})!important;text-shadow:${defaultTitleCssShadow()}!important}${hidden}`;
 }
 
 function entranceKeyframes(title, height) {
@@ -96,4 +103,47 @@ export function createAgenticTitlePreview(titles, { width, height }) {
     }
   }
   return { elements, styles: styles.join("\n"), keyframes, fontIds: [...fontIds], width, height };
+}
+
+/**
+ * Inspect actual browser glyph boxes after the HyperFrames document has
+ * loaded its bundled fonts. This intentionally measures span unions, not the
+ * fixed-width line containers, so an overflow cannot hide behind CSS layout.
+ * It is browser-only evidence; the synchronous bundled-font planner remains
+ * the pre-save authority for server and export work.
+ */
+export function inspectAgenticTitlePreviewBounds(documentRoot, { width, height }) {
+  const document = documentRoot?.nodeType === 9 ? documentRoot : documentRoot?.ownerDocument;
+  const view = document?.defaultView;
+  const composition = document?.querySelector?.("[data-composition-id]") || document?.body;
+  if (!document || !view || !composition || !Number.isFinite(width) || !Number.isFinite(height)) return null;
+  const compositionRect = composition.getBoundingClientRect();
+  if (compositionRect.width <= 0 || compositionRect.height <= 0) return null;
+  const scaleX = width / compositionRect.width;
+  const scaleY = height / compositionRect.height;
+  const safeFrame = {
+    left: width * TITLE_LAYOUT_LIMITS.safeInset, right: width * (1 - TITLE_LAYOUT_LIMITS.safeInset),
+    top: height * TITLE_LAYOUT_LIMITS.safeInset, bottom: height * (1 - TITLE_LAYOUT_LIMITS.safeInset)
+  };
+  const shadowEnvelope = Math.ceil(Math.max(Math.abs(DEFAULT_TITLE_SHADOW.x), Math.abs(DEFAULT_TITLE_SHADOW.y)) + DEFAULT_TITLE_SHADOW.blur);
+  const lines = [...document.querySelectorAll('[data-name="title"]')].flatMap((element) => {
+    const spans = [...element.querySelectorAll("span[data-hf-id]")].filter((span) => {
+      const style = view.getComputedStyle(span);
+      return style.visibility !== "hidden" && style.display !== "none" && style.opacity !== "0";
+    });
+    if (!spans.length) return [];
+    const rectangles = spans.map((span) => span.getBoundingClientRect()).filter((rect) => rect.width > 0 && rect.height > 0);
+    if (!rectangles.length) return [];
+    const left = Math.min(...rectangles.map((rect) => (rect.left - compositionRect.left) * scaleX));
+    const right = Math.max(...rectangles.map((rect) => (rect.right - compositionRect.left) * scaleX));
+    const top = Math.min(...rectangles.map((rect) => (rect.top - compositionRect.top) * scaleY));
+    const bottom = Math.max(...rectangles.map((rect) => (rect.bottom - compositionRect.top) * scaleY));
+    const expanded = { left: left - shadowEnvelope, right: right + shadowEnvelope, top: top - shadowEnvelope, bottom: bottom + shadowEnvelope };
+    return [{
+      layerId: element.id || element.getAttribute("data-hf-id"), line: 1,
+      left: Number(left.toFixed(2)), right: Number(right.toFixed(2)), top: Number(top.toFixed(2)), bottom: Number(bottom.toFixed(2)),
+      outsideSafeFrame: expanded.left < safeFrame.left || expanded.right > safeFrame.right || expanded.top < safeFrame.top || expanded.bottom > safeFrame.bottom
+    }];
+  });
+  return { output: { width, height, safeFrame, shadowEnvelope }, lines, safeFrameViolations: lines.filter((line) => line.outsideSafeFrame) };
 }

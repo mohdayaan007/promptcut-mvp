@@ -159,6 +159,40 @@ test("one simulated tool call applies multiple operations against the current st
   assert.deepEqual(result.project.timeline.map((clip) => clip.sourceId), ["source-1", "source-3", "source-2", "source-4", "source-5"]);
 });
 
+test("the project agent enforces its aggregate operation bound across tool turns", async () => {
+  const captured = [];
+  const fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    captured.push(body);
+    const toolResultCount = body.messages.filter((message) => Array.isArray(message.content)
+      && message.content.some((item) => item.type === "tool_result")).length;
+    if (!toolResultCount) {
+      return providerResponse([{ type: "tool_use", id: "bounded-operations-initial", name: "apply_project_edits", input: { operations: [
+        { type: "trim_start", sourceId: "source-1", seconds: 1 },
+        { type: "trim_start", sourceId: "source-2", seconds: 1 },
+        { type: "trim_start", sourceId: "source-3", seconds: 1 },
+        { type: "trim_start", sourceId: "source-4", seconds: 1 }
+      ] } }], "tool_use");
+    }
+    if (toolResultCount === 1) {
+      return providerResponse([{ type: "tool_use", id: "bounded-operations-overflow", name: "apply_project_edits", input: { operations: [
+        { type: "trim_start", sourceId: "source-5", seconds: 1 },
+        { type: "trim_start", sourceId: "source-5", seconds: 1 }
+      ] } }], "tool_use");
+    }
+    return providerResponse([{ type: "text", text: "Simulated agent stopped after the bounded operation rejection." }], "end_turn");
+  };
+  const handler = makeHandler(fetchImpl, captured);
+  const response = await submit(handler, makeProject("project-operation-bound"), "Trim the first four clips, then make another adjustment.");
+  assert.equal(response.status, 200, await response.clone().text());
+  const result = await response.json();
+  assert.equal(result.edited, true);
+  assert.deepEqual(result.project.timeline.slice(0, 4).map((clip) => clip.start), [1, 1, 1, 1]);
+  assert.equal(result.project.timeline[4].start, 0, "the sixth requested operation is rejected before it can mutate the candidate");
+  const rejection = captured.at(-1).messages.findLast((message) => Array.isArray(message.content))?.content.find((item) => item.type === "tool_result");
+  assert.match(rejection?.content || "", /Maximum five project edit operations reached/);
+});
+
 test("unsupported simulated tool calls do not produce a successful edit response", async () => {
   const fetchImpl = async () => providerResponse([{ type: "tool_use", id: "bad", name: "delete_source_files", input: {} }], "tool_use");
   const ledger = createMemorySpendingLedger();
@@ -407,6 +441,10 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
   ];
   const captured = [];
   const project = makeProject("project-agentic-typography-v2");
+  // Typography V2 is validated against the portrait creator workflow; the
+  // generic five-source fixture above intentionally uses tiny landscape
+  // dimensions for timeline-only tests.
+  project.sources = project.sources.map((source) => ({ ...source, width: 540, height: 960 }));
   const simulatedFetchFor = ({ prompt, context }) => async (_url, options) => {
     const body = JSON.parse(options.body);
     captured.push(body);
@@ -509,6 +547,148 @@ test("simulated Claude uses V2 typography tools for independent layers, a target
   const operationSchemas = initialRequest.tools[0].input_schema.properties.operations.items.oneOf;
   assert.ok(operationSchemas.some((schema) => schema.properties.type.const === "update_text_run"));
   assert.ok(operationSchemas.some((schema) => schema.properties.type.const === "update_text_span"));
+});
+
+test("simulated agent receives deterministic layout findings and corrects one provisional typography collision", async () => {
+  // This is an offline tool-loop contract test, not evidence that a live
+  // provider understands arbitrary creative language.
+  const project = makeProject("project-layout-self-correction");
+  project.sources = project.sources.map((source) => ({ ...source, width: 540, height: 960 }));
+  const calls = [];
+  const fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    const priorToolResult = body.messages.findLast((message) => Array.isArray(message.content) && message.content.some((item) => item.type === "tool_result"));
+    if (!priorToolResult) {
+      return providerResponse([{ type: "tool_use", id: "layout-initial", name: "apply_project_edits", input: { operations: [
+        { type: "add_text_layer", text: "NIVEA", start: 3, end: 8, font: "bodoniModa", size: 86, color: "#FFFFFF", weight: "regular", position: "center", runs: [{ text: "NIVEA", font: "bodoniModa", size: 86, color: "#FFFFFF", weight: "regular" }] },
+        { type: "add_text_layer", text: "BODY LOTION", start: 3, end: 8, font: "dmSans", size: 52, color: "#FFFFFF", weight: "regular", position: "center", runs: [{ text: "BODY ", font: "dmSans", size: 52, color: "#FFFFFF", weight: "regular" }, { text: "LOTION", font: "cormorantGaramond", size: 62, color: "#64C98B", weight: "bold" }] }
+      ] } }], "tool_use");
+    }
+    const result = JSON.parse(priorToolResult.content.find((item) => item.type === "tool_result").content);
+    if (result.layoutInspection?.correctionRecommended) {
+      const bodyLayer = result.project.plan.operations.find((operation) => operation.type === "title" && operation.text === "BODY LOTION");
+      return providerResponse([{ type: "tool_use", id: "layout-correction", name: "apply_project_edits", input: { operations: [{ type: "update_text_layer", layerId: bodyLayer.layerId, set: { position: "bottom-center" } }] } }], "tool_use");
+    }
+    return providerResponse([{ type: "text", text: "Simulated layout correction completed." }], "end_turn");
+  };
+  const ledger = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({
+    env, spendingLedger: ledger, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: ledger, fetchImpl })
+  });
+  const response = await submit(handler, project, "Make both titles feel premium, but do not let them crowd each other.");
+  assert.equal(response.status, 200, await response.clone().text());
+  const edit = await response.json();
+  assert.equal(edit.edited, true);
+  const titles = edit.project.plan.operations.filter((operation) => operation.type === "title");
+  assert.equal(titles.find((title) => title.text === "NIVEA").position, "center");
+  assert.equal(titles.find((title) => title.text === "BODY LOTION").position, "bottom-center", "the follow-up changes only the collided title");
+  const firstFinding = JSON.parse(calls[1].messages.findLast((message) => Array.isArray(message.content)).content[0].content);
+  const finalFinding = JSON.parse(calls[2].messages.findLast((message) => Array.isArray(message.content)).content[0].content);
+  assert.equal(firstFinding.layoutInspection.correctionRecommended, true, "the initial candidate returns structured collision evidence to the same agent");
+  assert.equal(finalFinding.layoutInspection.correctionRecommended, false, "the one bounded correction is rechecked before the project is saved");
+  assert.match(calls[0].system, /typographyLayoutInspection/);
+  assert.match(calls[0].system, /at most one targeted typography correction/);
+});
+
+test("an unresolved measured typography collision never becomes a successful saved revision", async () => {
+  const project = makeProject("project-layout-collision-rejected");
+  project.sources = project.sources.map((source) => ({ ...source, width: 540, height: 960 }));
+  const fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (body.messages.some((message) => Array.isArray(message.content) && message.content.some((item) => item.type === "tool_result"))) {
+      return providerResponse([{ type: "text", text: "Simulated model stopped without correcting the overlap." }], "end_turn");
+    }
+    return providerResponse([{ type: "tool_use", id: "layout-unresolved", name: "apply_project_edits", input: { operations: [
+      { type: "add_text_layer", text: "NIVEA", start: 3, end: 8, font: "bodoniModa", size: 86, color: "#FFFFFF", weight: "regular", position: "center", runs: [{ text: "NIVEA", font: "bodoniModa", size: 86, color: "#FFFFFF", weight: "regular" }] },
+      { type: "add_text_layer", text: "BODY LOTION", start: 3, end: 8, font: "dmSans", size: 52, color: "#FFFFFF", weight: "regular", position: "center", runs: [{ text: "BODY LOTION", font: "dmSans", size: 52, color: "#FFFFFF", weight: "regular" }] }
+    ] } }], "tool_use");
+  };
+  const ledger = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({
+    env, spendingLedger: ledger, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: ledger, fetchImpl })
+  });
+  const response = await submit(handler, project, "Put two premium labels in the same place.");
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.edited, false);
+  assert.deepEqual(result.project, project, "the provisional collision cannot leak through the route as a revision");
+  assert.match(result.confirmation, /saved project is unchanged/);
+});
+
+test("a later non-typography tool call cannot hide an unresolved typography collision", async () => {
+  const project = makeProject("project-layout-collision-followed-by-move");
+  project.sources = project.sources.map((source) => ({ ...source, width: 540, height: 960 }));
+  const fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    const toolResultCount = body.messages.filter((message) => Array.isArray(message.content)
+      && message.content.some((item) => item.type === "tool_result")).length;
+    if (!toolResultCount) {
+      return providerResponse([{ type: "tool_use", id: "layout-then-move-initial", name: "apply_project_edits", input: { operations: [
+        { type: "add_text_layer", text: "NIVEA", start: 3, end: 8, font: "bodoniModa", size: 86, color: "#FFFFFF", weight: "regular", position: "center", runs: [{ text: "NIVEA", font: "bodoniModa", size: 86, color: "#FFFFFF", weight: "regular" }] },
+        { type: "add_text_layer", text: "BODY LOTION", start: 3, end: 8, font: "dmSans", size: 52, color: "#FFFFFF", weight: "regular", position: "center", runs: [{ text: "BODY LOTION", font: "dmSans", size: 52, color: "#FFFFFF", weight: "regular" }] }
+      ] } }], "tool_use");
+    }
+    if (toolResultCount === 1) {
+      return providerResponse([{ type: "tool_use", id: "layout-then-move-follow-up", name: "apply_project_edits", input: { operations: [
+        { type: "move_after", sourceId: "source-1", afterSourceId: "source-2" }
+      ] } }], "tool_use");
+    }
+    return providerResponse([{ type: "text", text: "Simulated model stopped after a non-typography call." }], "end_turn");
+  };
+  const ledger = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({
+    env, spendingLedger: ledger, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: ledger, fetchImpl })
+  });
+  const response = await submit(handler, project, "Add two labels, then move the first clip after the second.");
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.edited, false);
+  assert.deepEqual(result.project, project, "the final route inspection rejects the earlier unresolved collision instead of saving a later move");
+  assert.match(result.confirmation, /saved project is unchanged/);
+});
+
+test("a later clip move cannot save a title that becomes unsafe in its new output frame", async () => {
+  const project = makeProject("project-layout-profile-change-rejected");
+  project.sources = project.sources.map((source, index) => ({
+    ...source,
+    width: index === 1 ? 960 : 540,
+    height: index === 1 ? 540 : 960
+  }));
+  const fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    const toolResultCount = body.messages.filter((message) => Array.isArray(message.content)
+      && message.content.some((item) => item.type === "tool_result")).length;
+    if (!toolResultCount) {
+      return providerResponse([{ type: "tool_use", id: "profile-change-title", name: "apply_project_edits", input: { operations: [
+        { type: "add_text_layer", text: "NIVEA", start: 3, end: 8, font: "bodoniModa", size: 90, color: "#FFFFFF", weight: "regular", position: "center", x: 0.5, y: 0.85, runs: [{ text: "NIVEA", font: "bodoniModa", size: 90, color: "#FFFFFF", weight: "regular" }] }
+      ] } }], "tool_use");
+    }
+    if (toolResultCount === 1) {
+      return providerResponse([{ type: "tool_use", id: "profile-change-move", name: "apply_project_edits", input: { operations: [
+        { type: "move_before", sourceId: "source-2", beforeSourceId: "source-1" }
+      ] } }], "tool_use");
+    }
+    return providerResponse([{ type: "text", text: "Simulated model stopped after changing the primary output clip." }], "end_turn");
+  };
+  const ledger = createMemorySpendingLedger();
+  const handler = createConversationalEditHandler({
+    env, spendingLedger: ledger, sessionResolver: async () => ({ subscriber_id: TEST_SUBSCRIBER_ID }),
+    projectIdentityVerifier: (token, subscriberId) => token === "signed-project-token" && subscriberId === TEST_SUBSCRIBER_ID ? { projectId: SERVER_PROJECT_ID } : null,
+    agentRunner: (request) => runClaudeProjectEditingAgent({ ...request, env, spendingLedger: ledger, fetchImpl })
+  });
+  const response = await submit(handler, project, "Add a lower title, then place the landscape clip first.");
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.edited, false);
+  assert.deepEqual(result.project, project, "a final safe-frame violation cannot leak through after a profile-changing move");
+  assert.match(result.confirmation, /saved project is unchanged/);
 });
 
 test("invalid simulated typography tool calls return no successful edit", async () => {

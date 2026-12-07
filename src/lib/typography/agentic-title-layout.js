@@ -1,21 +1,20 @@
 import { FONT_CATALOG, titleFontSize } from "@/lib/title-config";
-import { titleGraphemes, titleLayout, titleLineHeight, titleRevealedRuns, titleTextCase } from "@/lib/typography/agentic-title-model";
+import { titleGraphemes, titleLayout, titleLineHeight, titleRevealStages, titleRevealedRuns, titleTextCase } from "@/lib/typography/agentic-title-model";
+import { titleGraphemeAdvance } from "@/lib/typography/title-font-metrics";
 
 // These values are deliberately conservative. They are shared by the browser
 // and ASS paths so a title never relies on one renderer's arbitrary wrapping.
 export const TITLE_LAYOUT_LIMITS = Object.freeze({
   safeInset: 0.07,
-  minimumScale: 0.6,
+  // Below this, a one-word fallback is not a publishable correction. The
+  // agent can choose a different hierarchy or the request is rejected before
+  // it can enter project history.
+  minimumScale: 0.72,
   minimumWidth: 48,
-  maximumWidth: 0.86
-});
-
-const FONT_WIDTH_MULTIPLIERS = Object.freeze({
-  instrumentSerif: 0.96, bodoniModa: 0.92, playfairDisplay: 0.98, cormorantGaramond: 0.94,
-  libreBaskerville: 1, dmSerifDisplay: 0.99, barlowCondensed: 0.75, bebasNeue: 0.76,
-  oswald: 0.8, anton: 0.86, jetbrainsMono: 1.04, inter: 0.94, dmSans: 0.94,
-  manrope: 0.95, spaceGrotesk: 0.96, archivo: 0.93, outfit: 0.94, sora: 0.96,
-  plusJakartaSans: 0.95, poppins: 0.97, caveat: 0.92, dancingScript: 0.96
+  maximumWidth: 0.86,
+  // The default CSS shadow reaches beyond a glyph's DOM/text advance. Reserve
+  // this neutral envelope in both horizontal and vertical fit checks.
+  shadowEnvelope: 14
 });
 
 export class TitleLayoutError extends Error {
@@ -28,20 +27,6 @@ export class TitleLayoutError extends Error {
 function rounded(value, digits = 2) {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
-}
-
-function fontMultiplier(fontId) {
-  return FONT_WIDTH_MULTIPLIERS[fontId] || 1;
-}
-
-function graphemeAdvance(grapheme) {
-  if (/^\s$/u.test(grapheme)) return 0.3;
-  if (/^[\p{Extended_Pictographic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(grapheme)) return 1;
-  if (/^[A-ZÀ-Þ]$/u.test(grapheme)) return 0.68;
-  if (/^[a-zà-ÿ]$/u.test(grapheme)) return 0.53;
-  if (/^[0-9]$/u.test(grapheme)) return 0.58;
-  if (/^[.,;:!?()\[\]{}'"“”‘’\-–—]$/u.test(grapheme)) return 0.34;
-  return 0.68;
 }
 
 function sameStyle(left, right) {
@@ -79,9 +64,10 @@ function styleForFragment(title, fragment, height, scale) {
 
 function fragmentWidth(fragment) {
   const graphemes = titleGraphemes(fragment.text);
-  const glyphWidth = graphemes.reduce((total, grapheme) => total + graphemeAdvance(grapheme), 0)
-    * fragment.size * fontMultiplier(fragment.font);
-  return glyphWidth + Math.max(0, graphemes.length - 1) * fragment.letterSpacing;
+  const glyphWidth = graphemes.reduce((total, grapheme) => total + titleGraphemeAdvance(fragment.font, fragment.weight, grapheme, fragment.size), 0);
+  // A negative CSS tracking value can only make the actual run narrower. Do
+  // not use it to make a pre-save safety guarantee depend on renderer quirks.
+  return glyphWidth + Math.max(0, graphemes.length - 1) * Math.max(0, fragment.letterSpacing);
 }
 
 function tokenWidth(token) {
@@ -166,13 +152,24 @@ function horizontalBounds(layout, width) {
 function candidateLayout(title, dimensions, visibleUnits, scale) {
   const { width, height } = dimensions;
   const layout = titleLayout(title);
-  const availableWidth = horizontalBounds(layout, width);
+  const availableWidth = horizontalBounds(layout, width) - TITLE_LAYOUT_LIMITS.shadowEnvelope * 2;
   if (!Number.isFinite(availableWidth) || availableWidth < TITLE_LAYOUT_LIMITS.minimumWidth) {
     throw new TitleLayoutError("This title placement does not leave a supported safe text area.");
   }
   const explicitLines = tokensForRuns(title, visibleUnits, height, scale);
-  const tokenLines = explicitLines.flatMap((line) => wrapExplicitLine(line, availableWidth) || []);
-  if (!tokenLines.length || explicitLines.some((line) => !wrapExplicitLine(line, availableWidth))) return null;
+  const hasAuthoredLineBreaks = explicitLines.length > 1;
+  // A creator-authored break is a composition constraint, not a suggestion.
+  // Fit that line as a whole (or reject it at the readable floor) rather than
+  // silently introduce a fourth line. Copy without authored breaks still gets
+  // professional word-boundary wrapping below.
+  const tokenLines = hasAuthoredLineBreaks
+    ? explicitLines.map((line) => {
+      const trimmed = trimTrailingSpaces([...line]);
+      const width = trimmed.reduce((total, token) => total + tokenWidth(token), 0);
+      return width <= availableWidth + 0.01 ? trimmed : null;
+    })
+    : wrapExplicitLine(explicitLines[0], availableWidth) || [];
+  if (!tokenLines.length || tokenLines.some((line) => !line)) return null;
   const lines = tokenLines.map((tokens) => {
     const fragments = [];
     for (const token of tokens) for (const fragment of token.fragments) appendFragment(fragments, fragment, fragment.text);
@@ -184,7 +181,7 @@ function candidateLayout(title, dimensions, visibleUnits, scale) {
   const y = layout.y * height;
   const top = layout.vertical === "top" ? y : layout.vertical === "bottom" ? y - blockHeight : y - blockHeight / 2;
   const inset = height * TITLE_LAYOUT_LIMITS.safeInset;
-  if (top < inset - 0.01 || top + blockHeight > height - inset + 0.01) return null;
+  if (top - TITLE_LAYOUT_LIMITS.shadowEnvelope < inset - 0.01 || top + blockHeight + TITLE_LAYOUT_LIMITS.shadowEnvelope > height - inset + 0.01) return null;
   return {
     layout,
     availableWidth,
@@ -212,4 +209,87 @@ export function titleLayoutPlan(title = {}, { width, height, visibleUnits = null
     if (candidate) return candidate;
   }
   throw new TitleLayoutError();
+}
+
+function lineBounds(layoutPlan, line, width) {
+  const anchorX = layoutPlan.layout.x * width;
+  const left = layoutPlan.layout.horizontal === "left"
+    ? anchorX
+    : layoutPlan.layout.horizontal === "right"
+      ? anchorX - line.width
+      : anchorX - line.width / 2;
+  const top = layoutPlan.boxTop + line.offset;
+  return {
+    left: rounded(left), right: rounded(left + line.width), top: rounded(top), bottom: rounded(top + layoutPlan.lineHeight),
+    width: line.width, height: layoutPlan.lineHeight
+  };
+}
+
+function rectanglesOverlap(left, right) {
+  return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
+}
+
+function titleBounds(title, dimensions) {
+  // Reveal snapshots include hidden fragments in the shared layout model, so
+  // the full plan is also the stable geometry for every reveal stage.
+  const plan = titleLayoutPlan(title, dimensions);
+  return { plan, bounds: plan.lines.map((line) => lineBounds(plan, line, dimensions.width)) };
+}
+
+/**
+ * Compact deterministic typography findings for the existing project agent.
+ * The font-advance envelope is deliberately conservative and is validated by
+ * Chromium/FFmpeg regression frames; it is safe to run before a browser has
+ * received a candidate, unlike DOM-only measurement.
+ */
+export function inspectTitleLayouts(titles = [], { width, height } = {}) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
+    throw new TitleLayoutError("Title layout inspection requires valid output dimensions.");
+  }
+  const safeFrame = {
+    left: Math.round(width * TITLE_LAYOUT_LIMITS.safeInset), right: Math.round(width * (1 - TITLE_LAYOUT_LIMITS.safeInset)),
+    top: Math.round(height * TITLE_LAYOUT_LIMITS.safeInset), bottom: Math.round(height * (1 - TITLE_LAYOUT_LIMITS.safeInset))
+  };
+  const inspected = titles.map((title) => {
+    const { plan, bounds } = titleBounds(title, { width, height });
+    const violations = bounds.flatMap((bound, index) => {
+      const expanded = {
+        left: bound.left - TITLE_LAYOUT_LIMITS.shadowEnvelope, right: bound.right + TITLE_LAYOUT_LIMITS.shadowEnvelope,
+        top: bound.top - TITLE_LAYOUT_LIMITS.shadowEnvelope, bottom: bound.bottom + TITLE_LAYOUT_LIMITS.shadowEnvelope
+      };
+      return expanded.left < safeFrame.left || expanded.right > safeFrame.right || expanded.top < safeFrame.top || expanded.bottom > safeFrame.bottom
+        ? [index + 1] : [];
+    });
+    return {
+      layerId: title.layerId || null,
+      lineCount: plan.lines.length,
+      revealStageCount: titleRevealStages(title).length,
+      fittedScale: plan.scale,
+      bounds,
+      safeFrameViolations: violations
+    };
+  });
+  const overlaps = [];
+  for (let leftIndex = 0; leftIndex < titles.length; leftIndex += 1) for (let rightIndex = leftIndex + 1; rightIndex < titles.length; rightIndex += 1) {
+    const leftTitle = titles[leftIndex];
+    const rightTitle = titles[rightIndex];
+    if (leftTitle.end <= rightTitle.start || rightTitle.end <= leftTitle.start) continue;
+    const left = inspected[leftIndex];
+    const right = inspected[rightIndex];
+    if (left.bounds.some((leftBound) => right.bounds.some((rightBound) => rectanglesOverlap(leftBound, rightBound)))) {
+      overlaps.push({ layerIds: [left.layerId, right.layerId].filter(Boolean) });
+    }
+  }
+  const safeFrameViolations = inspected.flatMap((entry) => entry.safeFrameViolations.map((line) => ({ layerId: entry.layerId, line })));
+  return {
+    output: { width, height, safeFrame, shadowEnvelope: TITLE_LAYOUT_LIMITS.shadowEnvelope },
+    titles: inspected,
+    overlaps,
+    safeFrameViolations,
+    valid: safeFrameViolations.length === 0,
+    // Overlap is deliberately reported rather than automatically rejected:
+    // the project-scoped agent has the creator's instruction and can decide
+    // whether it is an intentional title stack or needs one targeted revision.
+    correctionRecommended: overlaps.length > 0
+  };
 }

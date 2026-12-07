@@ -292,7 +292,11 @@ export function ConversationalEditor() {
         return element;
       });
       const titles = checked.operations.filter((operation) => operation.type === "title");
-      const firstSource = project.sources[0];
+      // The sequence, not immutable upload order, defines the export's base
+      // canvas. Keep the browser's typography coordinate system on that same
+      // first timeline source so a reorder cannot turn a portrait preview
+      // into a landscape export (or the reverse).
+      const firstSource = project.sources.find((source) => source.sourceId === sequence.clips[0]?.sourceId) || project.sources[0];
       const aspect = firstSource.width / firstSource.height;
       const resolution = aspect > 1.15 ? "landscape" : aspect < 0.87 ? "portrait" : "square";
       const canvas = resolution === "landscape" ? { width: 1920, height: 1080 } : resolution === "square" ? { width: 1080, height: 1080 } : { width: 1080, height: 1920 };

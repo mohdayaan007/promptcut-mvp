@@ -53,6 +53,11 @@ export const FONT_CATALOG = {
     id: "dmSans",
     family: "DM Sans",
     familyByWeight: { regular: "DM Sans 9pt", bold: "DM Sans 9pt" },
+    // libass renders this bundled variable face smaller than Chromium at the
+    // same saved CSS size. These measured scales keep mixed title runs on the
+    // creator-approved browser hierarchy without changing project data.
+    assScale: { x: 128, y: 132 },
+    assVerticalOffset: -8,
     aliases: ["dm sans", "dmsans"],
     // Variable font from the official google/fonts OFL source. Both supported
     // weights resolve from this one bundled, server-owned file.
@@ -103,6 +108,10 @@ export const FONT_CATALOG = {
     // as “Cormorant Garamond Light”. Keep the creator-facing label above,
     // while asking libass for the family it can actually resolve.
     familyByWeight: { regular: "Cormorant Garamond Light", bold: "Cormorant Garamond Light" },
+    // The exact bundled face has the same cross-renderer size drift as DM
+    // Sans. Keep its green mixed-run treatment aligned with Chromium.
+    assScale: { x: 138, y: 131 },
+    assVerticalOffset: -8,
     files: { regular: `${FONT_DIRECTORY}/CormorantGaramond-Variable.ttf`, bold: `${FONT_DIRECTORY}/CormorantGaramond-Variable.ttf` },
     tags: ["serif", "luxury", "editorial", "elegant", "fashion"]
   },

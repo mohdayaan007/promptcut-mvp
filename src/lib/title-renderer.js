@@ -92,6 +92,13 @@ function entranceTags(title, stageIndex, x, y, height) {
   return `\\move(${x},${startY},${x},${y},0,${duration})\\fad(${duration},0)`;
 }
 
+function assLineVerticalOffset(line) {
+  // A run-level export scale can change libass's baseline placement. Use the
+  // most conservative calibrated adjustment for the line so independently
+  // styled words remain together instead of drifting vertically.
+  return Math.min(0, ...line.fragments.map((run) => Number(FONT_CATALOG[run.font]?.assVerticalOffset) || 0));
+}
+
 export function buildAssDocument(titles, { width, height }) {
   const lines = [
     "[Script Info]",
@@ -115,7 +122,7 @@ export function buildAssDocument(titles, { width, height }) {
       const layoutPlan = titleLayoutPlan(title, { width, height, visibleUnits: stage.visibleUnits });
       const x = Math.round(layoutPlan.layout.x * width);
       for (const line of layoutPlan.lines) {
-        const y = layoutPlan.boxTop + line.offset;
+        const y = layoutPlan.boxTop + line.offset + assLineVerticalOffset(line);
         const shadowText = line.fragments.map((run) => `${shadowRunOverrides(run, entrance)}${escapeAssText(run.text)}`).join("");
         const text = line.fragments.map((run) => `${runOverrides(run, title.readability, entrance)}${escapeAssText(run.text)}`).join("");
         const placement = `{\\an${layoutPlan.layout.horizontal === "left" ? 7 : layoutPlan.layout.horizontal === "right" ? 9 : 8}${entranceTags(title, stageIndex, x, y, height)}}`;

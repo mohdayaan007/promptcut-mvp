@@ -1,5 +1,5 @@
 import { claudeProjectAgentFailureDetails, runClaudeProjectEditingAgent } from "@/lib/editor-core/claude-editing-agent";
-import { conversationalAgentContext, createConversationalProjectTools, summarizeConversationalEditResult } from "@/lib/editor-core/conversational-agent-tools";
+import { conversationalAgentContext, createConversationalProjectTools, inspectConversationalTypographyLayout, summarizeConversationalEditResult } from "@/lib/editor-core/conversational-agent-tools";
 import { verifyConversationalProjectIdentity } from "@/lib/editor-core/conversational-project-identity";
 import { applyConversationalEdit } from "@/lib/editor-core/conversational-edit";
 import { MAX_VIDEO_COUNT } from "@/lib/media/media-config";
@@ -95,6 +95,44 @@ export function createConversationalEditHandler({
         return Response.json({ project, confirmation: "I couldn't safely apply an edit. Please clarify the source or supported change you want. The project is unchanged.", mode: "claude_agent_no_edit", edited: false });
       }
       const executed = successful.at(-1);
+      // A later non-typography operation must not hide an earlier provisional
+      // title result. Reinspect the final in-memory project when this run
+      // touched typography, before the browser can persist any revision.
+      let finalTypographyInspection = null;
+      if (successful.some((entry) => entry.layoutInspection)) {
+        try {
+          finalTypographyInspection = inspectConversationalTypographyLayout(executed.project);
+        } catch {
+          try {
+            await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: [] });
+          } catch (error) {
+            return agentFailureResponse(error, logger);
+          }
+          return Response.json({
+            project,
+            confirmation: "I could not safely verify the typography layout. The saved project is unchanged.",
+            mode: "claude_agent_no_edit",
+            edited: false
+          });
+        }
+      }
+      // An unsafe or colliding typography candidate is provisional only. The
+      // project agent receives the structured finding in its tool result and
+      // gets a bounded chance to correct it. If it stops or its follow-up is
+      // rejected, do not leak that candidate into browser persistence.
+      if (finalTypographyInspection && (!finalTypographyInspection.valid || finalTypographyInspection.correctionRecommended)) {
+        try {
+          await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: [] });
+        } catch (error) {
+          return agentFailureResponse(error, logger);
+        }
+        return Response.json({
+          project,
+          confirmation: "I could not safely finish the typography layout correction. The saved project is unchanged.",
+          mode: "claude_agent_no_edit",
+          edited: false
+        });
+      }
       try {
         const operationTypes = successful.flatMap((entry) => entry.applied.map((operation) => operation?.type).filter(Boolean));
         await spendingLedger.recordRunResult({ ownerSubscriberId: session.subscriber_id, runId: result.runId, serverProjectId: ownership.projectId, operations: operationTypes });

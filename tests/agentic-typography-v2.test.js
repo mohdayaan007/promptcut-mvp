@@ -158,7 +158,7 @@ test("repeated words remain unambiguous through their authoritative run and grap
   assert.equal(revised.runs[1].runId, title.runs[0].runId, "the requested second occurrence, not a text match, keeps the targeted ID");
 });
 
-test("shared font-aware layout preserves whole words, intentional lines, rich runs, and Unicode safely", () => {
+test("shared bundled-font layout preserves whole words, explicit lines, rich runs, and Unicode safely", () => {
   const brand = {
     type: "title", layerId: "title-layout-brand-12345678", text: "NIVEA", start: 3, end: 7,
     font: "bodoniModa", size: "large", color: "#FFFFFF", weight: "regular", position: "top-center",
@@ -175,6 +175,24 @@ test("shared font-aware layout preserves whole words, intentional lines, rich ru
   };
   const editorialLayout = titleLayoutPlan(editorial, { width: 540, height: 960 });
   assert.deepEqual(editorialLayout.lines.map((line) => line.fragments.map((fragment) => fragment.text).join("")), ["RADIANCE", "RITUAL"], "explicit line breaks remain authoritative");
+
+  const threeLine = {
+    ...brand, layerId: "title-layout-three-lines-12345678", text: "YOUR SKIN\nDESERVES\nBETTER CARE", size: 82,
+    runs: [
+      { runId: "run-layout-three-a-12345678", text: "YOUR SKIN\n", font: "dmSans", size: 82, color: "#FFFFFF", weight: "regular" },
+      { runId: "run-layout-three-b-12345678", text: "DESERVES\n", font: "bodoniModa", size: 96, color: "#F8F1E6", weight: "regular" },
+      { runId: "run-layout-three-c-12345678", text: "BETTER CARE", font: "dmSans", size: 82, color: "#FFFFFF", weight: "regular" }
+    ]
+  };
+  assert.deepEqual(titleLayoutPlan(threeLine, { width: 540, height: 960 }).lines.map((line) => line.fragments.map((fragment) => fragment.text).join("")), ["YOUR SKIN", "DESERVES", "BETTER CARE"], "three authored lines and their run styles are never recomposed");
+
+  const automaticCopy = {
+    ...brand, layerId: "title-layout-automatic-12345678", text: "YOUR SKIN DESERVES BETTER CARE EVERY DAY", size: 88,
+    runs: [{ runId: "run-layout-automatic-12345678", text: "YOUR SKIN DESERVES BETTER CARE EVERY DAY", font: "dmSans", size: 88, color: "#FFFFFF", weight: "regular" }]
+  };
+  const automaticLines = titleLayoutPlan(automaticCopy, { width: 540, height: 960 }).lines.map((line) => line.fragments.map((fragment) => fragment.text).join(""));
+  assert.ok(automaticLines.length > 1, "long unconstrained copy uses readable word lines instead of shrinking into one line");
+  assert.equal(automaticLines.join(" ").replace(/\s+/g, " ").trim(), automaticCopy.text, "automatic wrapping preserves every word and its order");
 
   const mixedCopy = {
     ...brand, layerId: "title-layout-mixed-12345678", text: "BODY LOTION FOR EVERY DAY", size: 72,
@@ -266,8 +284,8 @@ function parityTitle() {
   };
 }
 
-async function browserPreviewFrame(root, title, seconds, label) {
-  const preview = createAgenticTitlePreview([title], { width: 1080, height: 1920 });
+async function browserPreviewFrame(root, title, seconds, label, { width = 1080, height = 1920, inspectBounds = false } = {}) {
+  const preview = createAgenticTitlePreview([title], { width, height });
   const stageIndex = titleRevealStages(title).findIndex((stage) => seconds >= stage.start && seconds < stage.end);
   assert.ok(stageIndex >= 0, `no preview stage is active at ${seconds}s`);
   const suffix = stageIndex ? `-reveal-${stageIndex}` : "";
@@ -276,7 +294,7 @@ async function browserPreviewFrame(root, title, seconds, label) {
   const { generateHyperframesHtml } = await import("@hyperframes/core");
   let html = generateHyperframesHtml([{ ...element, startTime: 0, duration: 1 }], 1, {
     resolution: "portrait", includeStyles: true, includeScripts: false,
-    styles: `html,body{margin:0!important;width:1080px!important;height:1920px!important;overflow:hidden!important;background:#808080!important;}\n${preview.styles}`,
+    styles: `html,body{margin:0!important;width:${width}px!important;height:${height}px!important;overflow:hidden!important;background:#808080!important;}#stage{width:${width}px!important;height:${height}px!important;}\n${preview.styles}`,
     keyframes: {}
   });
   // Serve the generated document and the exact app-owned font bytes from one
@@ -310,16 +328,36 @@ async function browserPreviewFrame(root, title, seconds, label) {
   const { port } = server.address();
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || "/usr/bin/chromium", headless: true, args: ["--no-sandbox"] });
   try {
-    const page = await browser.newPage({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1 });
+    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     await page.goto(`http://127.0.0.1:${port}/preview.html`, { waitUntil: "load" });
     await page.evaluate(async () => { await document.fonts.ready; });
     await page.addStyleTag({ content: "#stage{background-color:#808080!important;}" });
+    const bounds = inspectBounds ? await page.evaluate(({ width, height }) => {
+      const stage = document.querySelector("#stage") || document.body;
+      const stageRect = stage.getBoundingClientRect();
+      const scaleX = width / stageRect.width;
+      const scaleY = height / stageRect.height;
+      const safe = { left: width * 0.07, right: width * 0.93, top: height * 0.07, bottom: height * 0.93, shadow: 14 };
+      const lines = [...document.querySelectorAll('[data-name="title"]')].flatMap((element) => {
+        const rectangles = [...element.querySelectorAll("span[data-hf-id]")]
+          .filter((span) => getComputedStyle(span).visibility !== "hidden")
+          .map((span) => span.getBoundingClientRect())
+          .filter((rect) => rect.width > 0 && rect.height > 0);
+        if (!rectangles.length) return [];
+        const left = Math.min(...rectangles.map((rect) => (rect.left - stageRect.left) * scaleX));
+        const right = Math.max(...rectangles.map((rect) => (rect.right - stageRect.left) * scaleX));
+        const top = Math.min(...rectangles.map((rect) => (rect.top - stageRect.top) * scaleY));
+        const bottom = Math.max(...rectangles.map((rect) => (rect.bottom - stageRect.top) * scaleY));
+        return [{ left, right, top, bottom, outsideSafeFrame: left - safe.shadow < safe.left || right + safe.shadow > safe.right || top - safe.shadow < safe.top || bottom + safe.shadow > safe.bottom }];
+      });
+      return { lines, violations: lines.filter((line) => line.outsideSafeFrame), safe };
+    }, { width, height }) : null;
     await page.screenshot({ path: imagePath });
+    return inspectBounds ? { imagePath, bounds } : imagePath;
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));
   }
-  return imagePath;
 }
 
 async function imageFrame(file, width, height) {
@@ -360,7 +398,36 @@ function assertSimilarTitleAppearance(browserFrame, exportedFrame, dimensions, s
   assert.ok(exported.shadowPixels > 25, `${seconds}s export includes the shared shadow`);
   const shadowRatio = exported.shadowPixels / browser.shadowPixels;
   assert.ok(shadowRatio > 0.5 && shadowRatio < 2, `${seconds}s shadow footprint diverged between browser (${browser.shadowPixels}) and export (${exported.shadowPixels})`);
+  assert.ok(Math.abs((exported.minX + exported.maxX) - (browser.minX + browser.maxX)) < 24, `${seconds}s title center diverged between browser and export`);
+  assert.ok(Math.abs(exported.minY - browser.minY) < 12, `${seconds}s title top diverged between browser and export`);
   return { browser, exported };
+}
+
+function colorBounds(frame, { width, height, predicate, label }) {
+  let count = 0;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+    const offset = (y * width + x) * 3;
+    if (!predicate(frame[offset], frame[offset + 1], frame[offset + 2])) continue;
+    count += 1;
+    minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+  }
+  assert.ok(count > 0, `expected ${label} pixels`);
+  return { count, minX, minY, maxX, maxY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+function mixedBodyLotionTitle() {
+  return {
+    type: "title", layerId: "title-layout-body-lotion-12345678", text: "BODY LOTION", start: 1, end: 5,
+    font: "dmSans", size: 58, color: "#FFFFFF", weight: "regular", position: "bottom-center", zIndex: 3, lineHeight: 1,
+    runs: [
+      { runId: "run-layout-body-12345678", text: "BODY ", font: "dmSans", size: 58, color: "#FFFFFF", weight: "regular" },
+      { runId: "run-layout-lotion-12345678", text: "LOTION", font: "cormorantGaramond", size: 64, color: "#64C98B", weight: "bold", letterSpacing: 2 }
+    ]
+  };
 }
 
 test("rich ASS title runs reset scale and tracking in both font-transition directions", () => {
@@ -375,18 +442,18 @@ test("rich ASS title runs reset scale and tracking in both font-transition direc
   };
   const ass = buildAssDocument([title], { width: 1080, height: 1920 });
   const bodoniTracked = /\\fnBodoni Moda\\fs80\\fscx140\\fscy150\\c&H00FFFFFF&\\b0\\fsp1\.5\}BODONI/.source;
-  const dmReset = /\\fnDM Sans 9pt\\fs64\\fscx100\\fscy100\\c&H008BC964&\\b1\\fsp0\}DM/.source;
+  const dmReset = /\\fnDM Sans 9pt\\fs64\\fscx128\\fscy132\\c&H008BC964&\\b1\\fsp0\}DM/.source;
   const bodoniReset = /\\fnBodoni Moda\\fs80\\fscx140\\fscy150\\c&H00FFFFFF&\\b0\\fsp0\}BODONI/.source;
   assert.match(ass, new RegExp(bodoniTracked), "Bodoni's calibrated scale and explicit tracking are retained");
   assert.match(ass, new RegExp(dmReset), "Bodoni → DM Sans resets scale and tracking");
   assert.match(ass, new RegExp(bodoniReset), "DM Sans → Bodoni restores calibrated scale while resetting tracking");
   assert.equal((ass.match(new RegExp(bodoniTracked, "g")) || []).length, 1, "the foreground preserves the styled Bodoni word once");
   assert.match(ass, /\\fnBodoni Moda\\fs80\\fscx140\\fscy150\\b0\\fsp1\.5\}BODONI/, "the shadow uses the same Bodoni scale and tracking");
-  assert.match(ass, /\\fnDM Sans 9pt\\fs64\\fscx100\\fscy100\\b1\\fsp0\}DM/, "the shadow resets DM Sans scale and tracking too");
+  assert.match(ass, /\\fnDM Sans 9pt\\fs64\\fscx128\\fscy132\\b1\\fsp0\}DM/, "the shadow resets DM Sans scale and tracking too");
 
   const animated = buildAssDocument([{ ...title, animation: { entrance: { type: "scale", duration: 0.4 } } }], { width: 1080, height: 1920 });
   assert.match(animated, /\\fnBodoni Moda\\fs80\\fscx118\\fscy126\\t\(0,400,\\fscx140\\fscy150\).*\\fsp1\.5/, "Bodoni's calibrated run keeps its scale entrance");
-  assert.match(animated, /\\fnDM Sans 9pt\\fs64\\fscx84\\fscy84\\t\(0,400,\\fscx100\\fscy100\).*\\fsp0/, "an uncalibrated run keeps its scale entrance after Bodoni");
+  assert.match(animated, /\\fnDM Sans 9pt\\fs64\\fscx108\\fscy111\\t\(0,400,\\fscx128\\fscy132\).*\\fsp0/, "a calibrated DM Sans run keeps its scale entrance after Bodoni");
 });
 
 test("V2 title data produces matching HyperFrames stages and ASS stages", async () => {
@@ -403,9 +470,11 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   assert.ok(titles.every((title) => title.runs.every((run) => /^run-/.test(run.runId))));
 
   const preview = createAgenticTitlePreview(titles, { width: 540, height: 960 });
+  const bodyLayout = titleLayoutPlan(body, { width: 540, height: 960 });
+  const lotionLine = bodyLayout.lines.find((line) => line.fragments.some((fragment) => fragment.letterSpacing === 1.2));
   assert.equal(preview.elements.length, 7, "five NIVEA snapshots plus BODY LOTION and the headline");
   assert.match(preview.styles, /top:125px!important/);
-  assert.match(preview.styles, /top:762px!important/);
+  assert.match(preview.styles, new RegExp(`top:${bodyLayout.boxTop}px!important`));
   assert.match(preview.styles, /overflow-wrap:normal!important/);
   assert.doesNotMatch(preview.styles, /overflow-wrap:anywhere/);
   assert.match(preview.elements.find((element) => element.id === body.layerId).content, /letter-spacing:1\.2px/);
@@ -419,6 +488,8 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   const html = compose(preview.elements, 15, { resolution: "portrait", includeStyles: true, includeScripts: false, styles: preview.styles, keyframes: preview.keyframes });
   assert.match(html, new RegExp(`id=\"${nivea.layerId}\"`));
   assert.match(html, /data-hf-id="run-title-/);
+  assert.match(html, /RADIANCE<\/span><br><span[^>]*>RITUAL/, "HyperFrames preserves planner-authored lines through its supported inline rich-text contract");
+  assert.doesNotMatch(html, /agentic-title-layout|agentic-title-line/, "the preview no longer relies on rich-text wrappers HyperFrames strips");
 
   const ass = buildAssDocument(titles, { width: 540, height: 960 });
   assert.match(ass, /Dialogue: 6,0:00:03\.00,0:00:04\.00/);
@@ -428,7 +499,8 @@ test("V2 title data produces matching HyperFrames stages and ASS stages", async 
   assert.match(ass, /\\1a&HFF&\\3a&HFF&\\4c&H000000&\\4a&H8C&\\bord1\\yshad2\\blur4/);
   assert.match(ass, /\\bord0\\shad0\\fn/);
   assert.match(ass, /\\fnPlayfair Display\\fs92\\fscx100\\fscy100\\c/, "fonts without a calibration explicitly restore their saved scale");
-  assert.match(ass, /\\an8\\pos\(270,826\).*\\fsp1\.2/);
+  assert.ok(lotionLine, "the styled word remains in a deterministic rich-text line");
+  assert.match(ass, new RegExp(`\\\\an8\\\\pos\\(270,${bodyLayout.boxTop + lotionLine.offset - 8}\\).*\\\\fsp1\\.2`));
   assert.equal((ass.match(/\\move\(270,\d+,270,\d+,0,450\)\\fad\(450,0\)/g) || []).length, 4, "both editorial lines carry matching foreground and shadow entrances");
 });
 
@@ -476,6 +548,64 @@ test("Bodoni Moda browser preview and FFmpeg export retain filled glyphs, shadow
     if (evidenceDirectory) {
       await copyFile(output, path.join(evidenceDirectory, "nivea-parity.mp4"));
       await writeFile(path.join(evidenceDirectory, "metrics.json"), JSON.stringify({ dimensions, evidence }, null, 2));
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("near-limit mixed BODY LOTION keeps actual Chromium and FFmpeg glyphs inside the portrait safe frame", { timeout: 120_000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cliponaut-mixed-title-parity-"));
+  const evidenceDirectory = process.env.TITLE_PARITY_EVIDENCE_DIRECTORY;
+  try {
+    const dimensions = { width: 540, height: 960 };
+    const title = mixedBodyLotionTitle();
+    const layout = titleLayoutPlan(title, dimensions);
+    assert.deepEqual(layout.lines.map((line) => line.fragments.map((fragment) => fragment.text).join("")), ["BODY LOTION"], "the calibrated planner keeps this genuinely fitting mixed title on one intentional line");
+    assert.ok(layout.lines[0].width < layout.availableWidth, "the mixed run has deterministic room for its shared shadow envelope");
+
+    const source = path.join(root, "portrait-mixed-reference.mp4");
+    await run("ffmpeg", [
+      "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=540x960:r=30",
+      "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-t", "5", "-shortest",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", source
+    ]);
+    const media = await probeVideoFile(source);
+    const sourceCatalog = [{ sourceId: "source-1", index: 0, ordinal: 1, filename: "portrait-mixed-reference.mp4", duration: media.duration, width: media.width, height: media.height, hasAudio: media.hasAudio }];
+    const plan = { version: "2", operations: [{ type: "sequence", clips: [{ sourceId: "source-1", start: 0, end: 5 }] }, title] };
+    const output = await executeEditPlan({ inputPaths: [source], media: [media], sourceCatalog, plan, tempDirectory: root });
+    assert.deepEqual(await outputDimensions(output), dimensions);
+
+    const browser = await browserPreviewFrame(root, title, 2, "mixed-body-lotion", { ...dimensions, inspectBounds: true });
+    assert.equal(browser.bounds.violations.length, 0, `actual Chromium span bounds must remain safe: ${JSON.stringify(browser.bounds)}`);
+    const exportedImage = path.join(root, "mixed-body-lotion-export.png");
+    await run("ffmpeg", ["-v", "error", "-y", "-ss", "2", "-i", output, "-frames:v", "1", exportedImage]);
+    const browserFrame = await imageFrame(browser.imagePath, dimensions.width, dimensions.height);
+    const exportedFrame = await imageFrame(exportedImage, dimensions.width, dimensions.height);
+    const foreground = (red, green, blue) => (red > 220 && green > 220 && blue > 220) || (green > 125 && green > red + 38 && green > blue + 18);
+    const white = (red, green, blue) => red > 220 && green > 220 && blue > 220;
+    const green = (red, greenValue, blue) => greenValue > 125 && greenValue > red + 38 && greenValue > blue + 18;
+    const browserBounds = colorBounds(browserFrame, { ...dimensions, predicate: foreground, label: "browser mixed-title foreground" });
+    const exportBounds = colorBounds(exportedFrame, { ...dimensions, predicate: foreground, label: "export mixed-title foreground" });
+    const browserBody = colorBounds(browserFrame, { ...dimensions, predicate: white, label: "browser BODY foreground" });
+    const exportBody = colorBounds(exportedFrame, { ...dimensions, predicate: white, label: "export BODY foreground" });
+    const browserLotion = colorBounds(browserFrame, { ...dimensions, predicate: green, label: "browser LOTION foreground" });
+    const exportLotion = colorBounds(exportedFrame, { ...dimensions, predicate: green, label: "export LOTION foreground" });
+    const safeLeft = Math.ceil(dimensions.width * 0.07);
+    const safeRight = Math.floor(dimensions.width * 0.93);
+    assert.ok(browserBounds.minX >= safeLeft && browserBounds.maxX <= safeRight, `browser mixed title must fit ${safeLeft}..${safeRight}: ${JSON.stringify(browserBounds)}`);
+    assert.ok(exportBounds.minX >= safeLeft && exportBounds.maxX <= safeRight, `export mixed title must fit ${safeLeft}..${safeRight}: ${JSON.stringify(exportBounds)}`);
+    assert.ok(exportBounds.width / browserBounds.width > 0.62 && exportBounds.width / browserBounds.width < 1.42, "mixed title width remains visually comparable across preview and export");
+    assert.ok(Math.abs((exportBounds.minX + exportBounds.maxX) - (browserBounds.minX + browserBounds.maxX)) < 48, "mixed title remains centered in preview and export");
+    for (const [label, previewRun, exportRun] of [["BODY", browserBody, exportBody], ["LOTION", browserLotion, exportLotion]]) {
+      assert.ok(exportRun.width / previewRun.width > 0.88 && exportRun.width / previewRun.width < 1.12, `${label} keeps its calibrated browser/export width`);
+      assert.ok(exportRun.height / previewRun.height > 0.85 && exportRun.height / previewRun.height < 1.15, `${label} keeps its calibrated browser/export height`);
+      assert.ok(Math.abs(exportRun.minY - previewRun.minY) < 12, `${label} keeps its calibrated browser/export top position`);
+    }
+    if (evidenceDirectory) {
+      await mkdir(evidenceDirectory, { recursive: true });
+      await copyFile(browser.imagePath, path.join(evidenceDirectory, "mixed-body-lotion-browser.png"));
+      await copyFile(exportedImage, path.join(evidenceDirectory, "mixed-body-lotion-export.png"));
+      await copyFile(output, path.join(evidenceDirectory, "mixed-body-lotion-parity.mp4"));
+      await writeFile(path.join(evidenceDirectory, "mixed-body-lotion-metrics.json"), JSON.stringify({ layout, browser: browser.bounds, browserBounds, exportBounds, browserBody, exportBody, browserLotion, exportLotion }, null, 2));
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

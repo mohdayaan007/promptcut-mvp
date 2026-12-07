@@ -2,7 +2,7 @@ import { moveSequenceClip, removeOutputInterval, validateConversationPlan } from
 import { createMediaProfile } from "./media-profile.js";
 import { FONT_CATALOG } from "@/lib/title-config";
 import { titleGraphemes, titleRevealStages } from "@/lib/typography/agentic-title-model";
-import { TitleLayoutError, titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
+import { TitleLayoutError, inspectTitleLayouts, titleLayoutPlan } from "@/lib/typography/agentic-title-layout";
 
 const TITLE_POSITIONS = ["top-left", "top-center", "top-right", "upper-third", "center", "center-left", "center-right", "bottom-left", "bottom-center", "bottom-right"];
 const TITLE_SIZE_SCHEMA = { anyOf: [{ type: "string", enum: ["small", "medium", "large"] }, { type: "number", minimum: 12, maximum: 200 }] };
@@ -129,7 +129,8 @@ function titleOutputDimensions(plan, sourceCatalog) {
 
 function validateChangedTitleLayouts(plan, sourceCatalog) {
   const dimensions = titleOutputDimensions(plan, sourceCatalog);
-  for (const title of plan.operations.filter((operation) => operation.type === "title")) {
+  const titles = plan.operations.filter((operation) => operation.type === "title");
+  for (const title of titles) {
     try {
       for (const stage of titleRevealStages(title)) {
         titleLayoutPlan(title, { ...dimensions, visibleUnits: stage.visibleUnits });
@@ -141,6 +142,9 @@ function validateChangedTitleLayouts(plan, sourceCatalog) {
       throw error;
     }
   }
+  const inspection = inspectTitleLayouts(titles, dimensions);
+  if (!inspection.valid) fail("The requested title cannot fit in this project's output frame. The project is unchanged.");
+  return inspection;
 }
 
 function ensureRunIds(runs) {
@@ -284,6 +288,7 @@ export function createConversationalProjectTools(inputProject) {
       // undo entry from the rejected candidate.
       const checkpoint = { project, plan, timeline, history: structuredClone(history), appliedCount: applied.length };
       let titleLayoutChanged = false;
+      let layoutInspection = null;
       try {
       for (const operation of operations) {
         if (!operation || typeof operation !== "object" || Array.isArray(operation)) fail("An edit operation must be an object.");
@@ -424,13 +429,23 @@ export function createConversationalProjectTools(inputProject) {
         }
         fail(`The requested operation “${String(operation.type || "unknown").slice(0, 40)}” is not supported.`);
       }
-      if (titleLayoutChanged) validateChangedTitleLayouts(plan, sourceCatalog);
+      if (titleLayoutChanged) {
+        const measured = validateChangedTitleLayouts(plan, sourceCatalog);
+        const changedLayerIds = [...new Set(applied.slice(checkpoint.appliedCount)
+          .filter((entry) => ["add_text_layer", "update_text_layer", "update_text_run", "update_text_span", "undo_last_edit"].includes(entry.type))
+          .map((entry) => entry.layerId)
+          .filter(Boolean))];
+        layoutInspection = { ...measured, changedLayerIds };
+      }
       const titleLayers = plan.operations.filter((item) => item.type === "title");
       const selectedChange = applied.findLast((item) => ["add_text_layer", "update_text_layer", "update_text_run", "update_text_span"].includes(item.type));
       const requestedSelection = selectedChange?.layerId || project.selectedTextLayerId;
       const selectedTextLayerId = titleLayers.some((item) => item.layerId === requestedSelection) ? requestedSelection : titleLayers[0]?.layerId || null;
       project = { ...project, plan, timeline, editHistory: history, selectedTextLayerId };
-      return { applied: structuredClone(applied), project: structuredClone(project) };
+      return {
+        applied: structuredClone(applied), project: structuredClone(project),
+        ...(layoutInspection ? { layoutInspection: structuredClone(layoutInspection) } : {})
+      };
       } catch (error) {
         project = checkpoint.project;
         plan = checkpoint.plan;
@@ -460,9 +475,27 @@ export function summarizeConversationalEditResult(applied, project) {
   }).join(" ");
 }
 
+export function inspectConversationalTypographyLayout(project) {
+  const sourceCatalog = project.sources.map((source) => ({ sourceId: source.sourceId, width: source.width, height: source.height }));
+  return inspectTitleLayouts((project.plan.operations || []).filter((operation) => operation.type === "title"), titleOutputDimensions(project.plan, sourceCatalog));
+}
+
 export function conversationalAgentContext(project) {
   const sources = project.sources.map(({ sourceId, ordinal, name, duration, width, height, hasAudio }) => ({ sourceId, ordinal, filename: name, durationSeconds: duration, width, height, hasAudio }));
   const recentHistory = (Array.isArray(project.messages) ? project.messages : []).slice(-12).map(({ role, text }) => ({ role, text: String(text || "").slice(0, 1000) }));
+  let typographyLayoutInspection = null;
+  try {
+    const measured = inspectConversationalTypographyLayout(project);
+    typographyLayoutInspection = {
+      output: measured.output,
+      titles: measured.titles.map(({ layerId, lineCount, revealStageCount, fittedScale, safeFrameViolations }) => ({ layerId, lineCount, revealStageCount, fittedScale, safeFrameViolations })),
+      overlaps: measured.overlaps,
+      correctionRecommended: measured.correctionRecommended
+    };
+  } catch {
+    // A malformed legacy title is rejected by the actual edit boundary; do
+    // not make context construction itself hide the rest of a valid project.
+  }
   return {
     projectId: project.id,
     revision: project.revision,
@@ -471,6 +504,7 @@ export function conversationalAgentContext(project) {
     currentPlan: project.plan,
     selectedTextLayerId: project.selectedTextLayerId || null,
     typographyFontCatalog: Object.values(FONT_CATALOG).map(({ id, family, weights, tags }) => ({ id, family, weights, tags })),
+    typographyLayoutInspection,
     textSpanIndexing: "update_text_span uses zero-based, end-exclusive grapheme offsets within the exact current text of its run.",
     textLayers: (project.plan.operations || []).filter((operation) => operation.type === "title").map(({ layerId, text, start, end, font, size, color, weight, position, x, y, zIndex, alignment, offsetY, lineHeight, letterSpacing, animation, runs }) => ({
       layerId, text, start, end, font, size, color, weight, position, x, y, zIndex, alignment, offsetY, lineHeight, letterSpacing, animation,
